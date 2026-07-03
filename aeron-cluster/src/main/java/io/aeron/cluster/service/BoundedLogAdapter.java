@@ -28,6 +28,21 @@ import static io.aeron.protocol.DataHeaderFlyweight.HEADER_LENGTH;
 
 /**
  * Adapter for reading a log with an upper-bound applied beyond which the consumer cannot progress.
+ * <p>
+ * <b>步骤 4/5</b>：ClusteredServiceAgent 用本适配器消费 Raft 日志，分发到
+ * {@link ClusteredServiceAgent#onSessionMessage} 等回调（步骤 5/5）。
+ * <p>
+ * 关键约束：{@code image.boundedControlledPoll(this, limit, fragmentLimit)} 中的
+ * {@code limit} 即 commitPosition——超过该位置的帧虽然已写入本地 Archive 但尚未被
+ * quorum 提交，<b>不允许投递到状态机</b>，否则会污染未提交状态。这就把 Raft 的
+ * "leader 收 quorum 后才 apply" 语义自然嵌入到了 Aeron Image 的 bounded poll 原语里：
+ * <ul>
+ *   <li>Leader 节点：commitPosition 由 ConsensusModuleAgent 写入；本类只读。</li>
+ *   <li>Follower 节点：commitPosition 由 ConsensusModuleAgent 通过 consensus 通道
+ *       从 Leader 处同步而来；本类同样只读。</li>
+ *   <li>两端在 commitPosition 推进前都不会分发，确保 Leader 与 Follower 的
+ *       onSessionMessage 调用序列严格一致。</li>
+ * </ul>
  */
 final class BoundedLogAdapter implements ControlledFragmentHandler, AutoCloseable
 {
@@ -133,9 +148,22 @@ final class BoundedLogAdapter implements ControlledFragmentHandler, AutoCloseabl
         return image.boundedControlledPoll(this, limit, fragmentLimit);
     }
 
+    /**
+     * 已提交帧的 SBE 分发入口。仅对 commitPosition 范围内的帧触发（见类注释）。
+     * <p>
+     * SessionMessage 路径（步骤 4→5）：
+     * <ol>
+     *   <li>解 MessageHeader，按 schemaId 拒绝异常协议；</li>
+     *   <li>按 templateId 分发；SessionMessageHeaderDecoder 命中即"客户端命令"分支；</li>
+     *   <li>解 SessionMessageHeader 拿到 clusterSessionId 和 timestamp（步骤 3 中 LogPublisher 写入的逻辑时钟）；</li>
+     *   <li>透传到 {@link ClusteredServiceAgent#onSessionMessage}，注意 offset/length
+     *       要跳过 {@link AeronCluster#SESSION_HEADER_LENGTH}，让用户侧拿到的是纯业务 payload。</li>
+     * </ol>
+     */
     @SuppressWarnings("MethodLength")
     private Action onMessage(final DirectBuffer buffer, final int offset, final int length, final Header header)
     {
+        // Flyweight 解码：messageHeaderDecoder 为常驻字段，每帧 wrap 复用，零分配
         messageHeaderDecoder.wrap(buffer, offset);
 
         final int schemaId = messageHeaderDecoder.schemaId();
@@ -145,6 +173,7 @@ final class BoundedLogAdapter implements ControlledFragmentHandler, AutoCloseabl
         }
 
         final int templateId = messageHeaderDecoder.templateId();
+        // SessionMessage 分支：客户端通过 AeronCluster.offer 写入的业务命令
         if (templateId == SessionMessageHeaderDecoder.TEMPLATE_ID)
         {
             sessionHeaderDecoder.wrap(
@@ -153,6 +182,9 @@ final class BoundedLogAdapter implements ControlledFragmentHandler, AutoCloseabl
                 messageHeaderDecoder.blockLength(),
                 messageHeaderDecoder.version());
 
+            // 步骤 5/5：进入 ClusteredServiceAgent，最终落到用户的 ClusteredService.onSessionMessage
+            //   - logPosition 用 header.position()：当前帧的下一个位置，作为已应用的日志游标
+            //   - offset 跳过 SESSION_HEADER_LENGTH：用户拿到的是纯 payload，不含集群 header
             agent.onSessionMessage(
                 header.position(),
                 sessionHeaderDecoder.clusterSessionId(),

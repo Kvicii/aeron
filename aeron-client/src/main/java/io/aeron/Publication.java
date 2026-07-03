@@ -44,6 +44,15 @@ import static org.agrona.BitUtil.align;
  * <b>Note:</b> All methods are threadsafe except offer and tryClaim for the subclass
  * {@link ExclusivePublication}. In the case of {@link ConcurrentPublication} all methods are threadsafe.
  *
+ * <p><b>【Aeron 发布者核心概念】</b>
+ * <ul>
+ *   <li>Publication 是消息发送入口，向指定 channel + streamId 写消息到本地 LogBuffer（共享内存）。</li>
+ *   <li>Driver 的 Sender 线程异步从 LogBuffer 读取数据并发往网络，实现零拷贝发送。</li>
+ *   <li>offer() / tryClaim() 均非阻塞：成功返回新的流位置（正数），失败返回负数错误码。</li>
+ *   <li>{@link ConcurrentPublication}：多线程安全，写入使用 CAS 原子操作争抢 tail。</li>
+ *   <li>{@link ExclusivePublication}：单线程独占，无 CAS 开销，性能更优。</li>
+ * </ul>
+ *
  * @see ConcurrentPublication
  * @see ExclusivePublication
  * @see Aeron#addPublication(String, int)
@@ -53,22 +62,27 @@ public abstract class Publication implements AutoCloseable
 {
     /**
      * The publication is not connected to a subscriber, this can be an intermittent state as subscribers come and go.
+     * <p>【未连接】目前没有活跃的 Subscriber，可能对端尚未就绪，稍后重试。
      */
     public static final long NOT_CONNECTED = -1;
 
     /**
      * The offer failed due to back pressure from the subscribers preventing further transmission.
+     * <p>【背压】Subscriber 消费过慢，positionLimit 已追上发布位置，无法继续写入。
+     * 需等待 Driver 推进 positionLimit 后重试（即 Subscriber 消费腾出空间）。
      */
     public static final long BACK_PRESSURED = -2;
 
     /**
      * The offer failed due to an administration action and should be retried.
      * The action is an operation such as log rotation which is likely to have succeeded by the next retry attempt.
+     * <p>【管理动作】发生了 Term 轮转（log rotation）等内部操作，立刻重试即可成功。
      */
     public static final long ADMIN_ACTION = -3;
 
     /**
      * The {@link Publication} has been closed and should no longer be used.
+     * <p>【已关闭】Publication 已关闭，不可再使用。
      */
     public static final long CLOSED = -4;
 
@@ -78,28 +92,41 @@ public abstract class Publication implements AutoCloseable
      * <p>
      * If this happens then the publication should be closed and a new one added. To make it less likely to happen then
      * increase the term buffer length.
+     * <p>【位置溢出】流绝对位置超过上限（termLength × 2^31），流生命周期耗尽，需关闭并重建 Publication。
      */
     public static final long MAX_POSITION_EXCEEDED = -5;
 
     final long originalRegistrationId;
+    // MediaDriver 分配的
     final long registrationId;
+    // 流的最大绝对位置上限 = termBufferLength × 2^31
     final long maxPossiblePosition;
     final int channelStatusId;
     final int streamId;
     final int sessionId;
+    // 单条消息最大长度（可跨多个 MTU fragment）
     final int maxMessageLength;
+    // 分片消息写入 Term 后占用的最大对齐长度
     final int maxFramedLength;
     final int initialTermId;
+    // 单个 MTU 帧的最大 payload 长度 = MTU - HEADER_LENGTH
     final int maxPayloadLength;
+    // 位移量：position >> positionBitsToShift = termCount（用于在 3 个 Term 分区中取模定位）
     final int positionBitsToShift;
+    // 每个 Term 缓冲区的字节长度（必须是 2 的幂次，默认 16MB）
     final int termBufferLength;
     volatile boolean isClosed = false;
 
+    // 由 Driver 维护的流量控制上限计数器，Publication 不可超过此位置写入（实现背压）
     final ReadablePosition positionLimit;
+    // 3 个轮转的 Term 缓冲区（与 Driver 共享内存，零拷贝写入）
     final UnsafeBuffer[] termBuffers;
+    // LogBuffer 元数据缓冲区，存储 tailCounter、activeTermCount、connected 标志等
     final UnsafeBuffer logMetaDataBuffer;
+    // 预填充的帧头写入器，避免每次写帧头时重新构造
     final HeaderWriter headerWriter;
     final LogBuffers logBuffers;
+    // 与MediaDriver通信的协调器
     final ClientConductor conductor;
     final String channel;
 
@@ -667,6 +694,12 @@ public abstract class Publication implements AutoCloseable
         return logBuffers;
     }
 
+    /**
+     * 判断无法写入的具体原因：
+     * 1. 当前位置 + 本次消息长度（对齐后）已超过流最大位置 → MAX_POSITION_EXCEEDED
+     * 2. 有活跃 Subscriber 但消费跟不上 → BACK_PRESSURED（positionLimit 制约）
+     * 3. 无活跃 Subscriber → NOT_CONNECTED
+     */
     final long backPressureStatus(final long currentPosition, final int messageLength)
     {
         if ((currentPosition + align(messageLength + HEADER_LENGTH, FRAME_ALIGNMENT)) >= maxPossiblePosition)

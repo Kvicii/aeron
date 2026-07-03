@@ -39,6 +39,24 @@ import static io.aeron.driver.status.SystemCounterDescriptor.RESOLUTION_CHANGES;
 /**
  * Agent that receives messages streams and rebuilds {@link PublicationImage}s, plus iterates over them sending status
  * and control messages back to the {@link Sender}.
+ *
+ * <p><b>【Receiver 线程职责】</b>
+ * <ul>
+ *   <li>Receiver 是 Driver 内部的独立 Agent，负责接收来自网络的 UDP 数据包，
+ *       重建 PublicationImage（写入 LogBuffer），并向发送方回送流量控制信令。</li>
+ *   <li>doWork() 每次迭代：
+ *     <ol>
+ *       <li>处理命令队列（注册/注销 Subscription、新增 PublicationImage 等）。</li>
+ *       <li>dataTransportPoller.pollTransports()：从 UDP socket 接收数据帧，
+ *           通过 DataPacketDispatcher 路由到对应 PublicationImage 的 LogBuffer（重建流）。</li>
+ *       <li>遍历所有 PublicationImage，发送 Status Message（SM，携带 receiverWindowLength），
+ *           处理丢包 NAK，发起 RTT 测量。</li>
+ *       <li>处理 pendingSetupMessages（等待发送方 Setup 帧，建立连接）。</li>
+ *     </ol>
+ *   </li>
+ *   <li>Status Message 的接收窗口（receiverWindowLength）决定了发送方的 positionLimit，
+ *       是 Aeron 流量控制（背压）的核心机制。</li>
+ * </ul>
  */
 public final class Receiver implements Agent
 {
@@ -110,14 +128,39 @@ public final class Receiver implements Agent
     /**
      * {@inheritDoc}
      */
+    /**
+     * Receiver 的主工作循环，由 AgentRunner 驱动。
+     *
+     * <p>每次迭代执行：
+     * <ol>
+     *   <li>更新时钟缓存与 Duty Cycle 监控。</li>
+     *   <li>排空命令队列：处理 Subscription 注册/注销、新 PublicationImage 绑定等。</li>
+     *   <li>dataTransportPoller.pollTransports()：NIO Selector 轮询 UDP socket，
+     *       接收到的数据帧由 DataPacketDispatcher 路由到对应 PublicationImage，
+     *       写入其 LogBuffer（即将网络数据重建到共享内存供 Subscriber 读取）。</li>
+     *   <li>遍历所有 PublicationImage：
+     *     <ul>
+     *       <li>isConnected()：检查是否在活跃超时内收到过数据，否则移除。</li>
+     *       <li>sendPendingStatusMessage()：向发送方回送 Status Message（SM），
+     *           携带当前消费位置和接收窗口，驱动发送方的流量控制（positionLimit）。</li>
+     *       <li>processPendingLoss()：处理检测到的丢包，发送 NAK 请求重传。</li>
+     *       <li>initiateAnyRttMeasurements()：发起 RTT 探测（用于动态调整窗口）。</li>
+     *     </ul>
+     *   </li>
+     *   <li>checkPendingSetupMessages()：处理等待建连的 Setup 消息（连接初始化阶段）。</li>
+     *   <li>定期重新解析 DNS。</li>
+     * </ol>
+     */
     public int doWork()
     {
         final long nowNs = nanoClock.nanoTime();
         cachedNanoClock.update(nowNs);
         dutyCycleTracker.measureAndUpdate(nowNs);
 
+        // 处理命令队列（Subscription 注册/注销等）
         int workCount = commandQueue.drain(CommandProxy.RUN_TASK, Configuration.COMMAND_DRAIN_LIMIT);
 
+        // 轮询 UDP 数据通道：接收数据帧并写入 PublicationImage 的 LogBuffer
         final int bytesReceived = dataTransportPoller.pollTransports();
         totalBytesReceived.getAndAddOrdered(bytesReceived);
 
@@ -127,14 +170,19 @@ public final class Receiver implements Agent
             final PublicationImage image = publicationImages[i];
             if (image.isConnected(nowNs))
             {
+                // 检查流末（EOS）是否需要进入排水状态
                 image.checkEosForDrainTransition(nowNs);
 
+                // 发送 Status Message：通知发送方 Subscriber 的消费进度和可用接收窗口
                 workCount += image.sendPendingStatusMessage(nowNs);
+                // 处理丢包：向发送方发送 NAK 请求重传丢失的帧
                 workCount += image.processPendingLoss();
+                // 发起 RTT 测量（用于动态调整流量控制窗口）
                 workCount += image.initiateAnyRttMeasurements(nowNs);
             }
             else
             {
+                // Image 超时（活跃时间窗口内未收到数据），从 Receiver 移除
                 this.publicationImages = 1 == this.publicationImages.length ?
                     EMPTY_IMAGES : ArrayUtil.remove(this.publicationImages, i);
                 image.removeFromDispatcher();
@@ -142,6 +190,7 @@ public final class Receiver implements Agent
             }
         }
 
+        // 处理待发送的 Setup 回应消息（连接建立阶段）
         checkPendingSetupMessages(nowNs);
 
         if (reResolutionCheckIntervalNs > 0 && (reResolutionDeadlineNs - nowNs) < 0)

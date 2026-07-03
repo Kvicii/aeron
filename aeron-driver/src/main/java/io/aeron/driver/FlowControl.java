@@ -24,20 +24,42 @@ import org.agrona.concurrent.status.CountersManager;
 import java.net.InetSocketAddress;
 
 /**
- * Strategy for applying flow control to the {@link Sender} on each stream.
+ * Sender 侧流控（Flow Control）策略接口，由 {@link Sender} 在每条流上调用。
+ *
+ * <p>职责：根据接收者反馈的 Status Message（SM），计算 Publisher 的发送上限
+ * {@code senderLimit}——Publisher 只能发送到该位置之前的数据，超过则退避（back-pressure）。
+ *
+ * <p>核心思想：接收者通过定期发送 SM 报告自身消费位置和可接受窗口大小，
+ * Sender 根据这些反馈约束自己的发送速率，防止压垮慢接收者。
+ *
+ * <p>与拥塞控制（{@link CongestionControl}）的区别：
+ * <ul>
+ *   <li>流控 = <b>Sender 侧</b>，基于接收者反馈限制发送速率（避免接收端缓冲区溢出）</li>
+ *   <li>拥塞控制 = <b>Receiver 侧</b>，基于丢包/RTT 调整通告窗口（避免网络拥塞）</li>
+ * </ul>
+ *
+ * <p>内置实现：
+ * <ul>
+ *   <li>{@link UnicastFlowControl}：单播，取所有 SM 的右沿最大值（不跟踪接收者）</li>
+ *   <li>{@link MaxMulticastFlowControl}：组播，同 Unicast 策略（不跟踪接收者，最快者主导）</li>
+ *   <li>{@link MinMulticastFlowControl}：组播，木桶原则（最慢接收者主导）</li>
+ *   <li>{@link TaggedMulticastFlowControl}：组播，仅跟踪带指定 tag 的接收者</li>
+ *   <li>{@link PreferredMulticastFlowControl}：已废弃，用 Tagged 代替</li>
+ * </ul>
  */
 public interface FlowControl extends AutoCloseable
 {
     /**
-     * Calculates a retransmission length by clamping to a min of <code>resendLength</code>,
-     * <code>termBufferLength - termOffset</code> and <code>retransmitReceiverWindowMultiple *
-     * ${configured initial window length}</code>.
+     * 计算单次 NAK 重传的最大长度（对 resendLength 做上限截断）。
      *
-     * @param resendLength                     requested length of a retransmit
-     * @param termBufferLength                 length of the current term.
-     * @param termOffset                       offset within the term.
-     * @param retransmitReceiverWindowMultiple multiplier to the receiver window length.
-     * @return the clamped retransmit length
+     * <p>取以下三者的最小值：
+     * <ol>
+     *   <li>{@code resendLength}：NAK 请求的重传字节数</li>
+     *   <li>{@code termBufferLength - termOffset}：当前 Term 剩余空间（不能跨 Term 重传）</li>
+     *   <li>{@code receiverWindowLength * retransmitReceiverWindowMultiple}：估算窗口 × 倍数</li>
+     * </ol>
+     *
+     * <p>该限制避免一次 NAK 触发海量重传数据挤爆网络。
      */
     static int calculateRetransmissionLength(
         final int resendLength,
@@ -54,15 +76,11 @@ public interface FlowControl extends AutoCloseable
     }
 
     /**
-     * Update the sender flow control strategy based on a status message from the receiver.
+     * 收到接收者发来的 Status Message（SM）后调用，更新 senderLimit。
      *
-     * @param flyweight           over the status message received.
-     * @param receiverAddress     of the receiver.
-     * @param senderLimit         the current sender position limit.
-     * @param initialTermId       for the term buffers.
-     * @param positionBitsToShift in use for the length of each term buffer.
-     * @param timeNs              current time (in nanoseconds).
-     * @return the new position limit to be employed by the sender.
+     * <p>这是流控最核心的入口：SM 携带接收者消费位置和接收窗口，Sender 据此调整发送上限。
+     *
+     * @return 新的 senderLimit，Sender 不得发送到该位置之后。
      */
     long onStatusMessage(
         StatusMessageFlyweight flyweight,
@@ -73,11 +91,10 @@ public interface FlowControl extends AutoCloseable
         long timeNs);
 
     /**
-     * Update the sender flow control strategy based on a Status Message received triggering a setup to be sent.
+     * 当收到的 SM 请求重发 SETUP 帧（通常是新接收者冷启动）时调用。
      *
-     * @param flyweight       over the Status Message received
-     * @param receiverAddress of the receiver.
-     * @param timeNs          current time (in nanoseconds).
+     * <p>常见场景：晚加入的 Subscriber 错过了最初的 SETUP，通过 SM 的 SEND_SETUP_FLAG
+     * 请求 Publisher 重发 SETUP 让它获取流元数据。
      */
     void onTriggerSendSetup(
         StatusMessageFlyweight flyweight,
@@ -85,14 +102,10 @@ public interface FlowControl extends AutoCloseable
         long timeNs);
 
     /**
-     * Update the sender flow control strategy based on an elicited setup message being sent out.
+     * Sender 发送 SETUP 帧时回调，记录 SETUP 发送上下文（用于新接收者冷启动保护期）。
      *
-     * @param flyweight           over the setup to be sent.
-     * @param senderLimit         for the current sender position.
-     * @param senderPosition      which has been sent.
-     * @param positionBitsToShift in use for the length of each term buffer.
-     * @param timeNs              current time in nanoseconds.
-     * @return the new position limit to be employed by the sender.
+     * <p>Min 流控实现中会记录 lastSetupSenderLimit，在 receiverTimeoutNs 内
+     * 限制 senderLimit 不超过该值，给新接收者留出追赶的余地。
      */
     long onSetup(
         SetupFlyweight flyweight,
@@ -102,25 +115,14 @@ public interface FlowControl extends AutoCloseable
         long timeNs);
 
     /**
-     * Update the sender flow control strategy if an error comes from one of the receivers.
+     * 收到接收者发来的错误帧时调用（接收者主动上报异常，例如订阅侧关闭、资源限制等）。
      *
-     * @param errorFlyweight    over the error received.
-     * @param receiverAddress   the address of the receiver.
-     * @param timeNs            current time in nanoseconds
+     * <p>Min 流控实现会将对应接收者标记为 eosFlagged，后续 onIdle 会将其移除。
      */
     void onError(ErrorFlyweight errorFlyweight, InetSocketAddress receiverAddress, long timeNs);
 
     /**
-     * Initialize the flow control strategy for a stream.
-     *
-     * @param context          to allow access to media driver configuration
-     * @param countersManager  to use for any counters in use by the strategy
-     * @param streamId         for the stream.
-     * @param sessionId        for the stream.
-     * @param registrationId   for the stream.
-     * @param udpChannel       for the stream.
-     * @param initialTermId    at which the stream started.
-     * @param termBufferLength to use as the length of each term buffer.
+     * 流建立时初始化流控策略（解析 URI 参数、分配监控计数器等）。
      */
     void initialize(
         MediaDriver.Context context,
@@ -133,33 +135,24 @@ public interface FlowControl extends AutoCloseable
         int termBufferLength);
 
     /**
-     * Perform any maintenance needed by the flow control strategy and return current sender limit position.
+     * Sender 空闲循环时周期性调用，执行维护（如清理超时接收者）并返回当前 senderLimit。
      *
-     * @param timeNs         current time in nanoseconds.
-     * @param senderLimit    for the current sender position.
-     * @param senderPosition which has been sent.
-     * @param isEos          is this end-of-stream for the sender.
-     * @return the position limit to be employed by the sender.
+     * <p>Min 流控在此清理 {@code receiverTimeoutNs} 内未发送 SM 的接收者，
+     * 并重新计算最小窗口上沿作为 senderLimit。
      */
     long onIdle(long timeNs, long senderLimit, long senderPosition, boolean isEos);
 
     /**
-     * Has the flow control strategy its required group of receivers to be considered connected? The
-     * result of this feeds into the determination of if a publication is connected.
+     * 流控组的必需接收者数量是否已达到（用于判断 Publication 是否 connected）。
      *
-     * @return true if the required group of receivers is connected, otherwise false.
+     * <p>Min 流控要求 {@code receivers.length >= groupMinSize}；
+     * Unicast/Max 永远返回 true。
      */
     boolean hasRequiredReceivers();
 
     /**
-     * The maximum window length allowed to retransmit per NAK. Will limit it by an estimate of the window limit and to
-     * the end of the current term.
-     *
-     * @param termOffset       of the NAK.
-     * @param resendLength     of the NAK.
-     * @param termBufferLength of the publication.
-     * @param mtuLength        of the publication.
-     * @return the maximum window length allowed to retransmit per NAK.
+     * 单次 NAK 可重传的最大窗口长度（通常为 {@code receiverWindow * multiple}，
+     * 且不跨 Term 边界）。
      */
     int maxRetransmissionLength(int termOffset, int resendLength, int termBufferLength, int mtuLength);
 

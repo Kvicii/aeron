@@ -52,6 +52,14 @@ import static io.aeron.protocol.DataHeaderFlyweight.BEGIN_END_AND_EOS_FLAGS;
 import static io.aeron.protocol.StatusMessageFlyweight.END_OF_STREAM_FLAG;
 import static org.agrona.BitUtil.SIZE_OF_LONG;
 
+// ─────────────────────────────────────────────────────────────────────────────
+// NetworkPublication 采用"缓存行填充"技术防止 false sharing（伪共享）。
+// Conductor 线程读写 ConductorFields，Sender 线程读写 SenderFields，
+// 二者被 64 字节的 Padding 类隔开，确保分别落在不同 CPU 缓存行上。
+// 类层次：Padding1 → ConductorFields → Padding2 → SenderFields → Padding3 → NetworkPublication
+// ─────────────────────────────────────────────────────────────────────────────
+
+// 前置填充：占满一个缓存行（64 字节），避免 ConductorFields 与前面的对象头共享缓存行
 class NetworkPublicationPadding1
 {
     byte p000, p001, p002, p003, p004, p005, p006, p007, p008, p009, p010, p011, p012, p013, p014, p015;
@@ -60,18 +68,20 @@ class NetworkPublicationPadding1
     byte p048, p049, p050, p051, p052, p053, p054, p055, p056, p057, p058, p059, p060, p061, p062, p063;
 }
 
+// Conductor 线程专属字段：由 DriverConductor 在 duty cycle 中更新，Sender 只读
 class NetworkPublicationConductorFields extends NetworkPublicationPadding1
 {
     static final ReadablePosition[] EMPTY_POSITIONS = new ReadablePosition[0];
 
-    long cleanPosition;
-    long timeOfLastActivityNs;
-    long lastSenderPosition;
-    int refCount = 0;
-    ReadablePosition[] spyPositions = EMPTY_POSITIONS;
-    final ArrayList<UntetheredSubscription> untetheredSubscriptions = new ArrayList<>();
+    long cleanPosition;          // 已清零的 LogBuffer 位置（避免重用脏数据）
+    long timeOfLastActivityNs;   // 上次活跃时间（用于 LINGER 超时检测）
+    long lastSenderPosition;     // 上次记录的 senderPosition（用于检测 Sender 是否停止推进）
+    int refCount = 0;            // 客户端引用计数（为 0 时进入 DRAINING 状态）
+    ReadablePosition[] spyPositions = EMPTY_POSITIONS;  // Spy 订阅的消费位置数组（Conductor 更新）
+    final ArrayList<UntetheredSubscription> untetheredSubscriptions = new ArrayList<>();  // 非 tether 订阅列表
 }
 
+// 中间填充：将 ConductorFields 与 SenderFields 隔离在不同缓存行
 class NetworkPublicationPadding2 extends NetworkPublicationConductorFields
 {
     byte p064, p065, p066, p067, p068, p069, p070, p071, p072, p073, p074, p075, p076, p077, p078, p079;
@@ -80,18 +90,20 @@ class NetworkPublicationPadding2 extends NetworkPublicationConductorFields
     byte p112, p113, p114, p115, p116, p117, p118, p119, p120, p121, p122, p123, p124, p125, p126, p127;
 }
 
+// Sender 线程专属字段：由 Sender 在 send() 中读写，Conductor 基本不访问
 class NetworkPublicationSenderFields extends NetworkPublicationPadding2
 {
-    long timeOfLastDataOrHeartbeatNs;
-    long timeOfLastSetupNs;
-    long timeOfLastStatusMessageNs;
-    long timeOfLastUpdateReceivers;
-    boolean trackSenderLimits = false;
-    boolean isSetupElicited = false;
-    boolean hasInitialConnection = false;
-    InetSocketAddress endpointAddress = null;
+    long timeOfLastDataOrHeartbeatNs;  // 上次发送数据或心跳帧的时间（控制心跳频率）
+    long timeOfLastSetupNs;            // 上次发送 SETUP 帧的时间（控制 SETUP 重发频率）
+    long timeOfLastStatusMessageNs;    // 上次收到 SM 帧的时间（流量控制 / 连接状态）
+    long timeOfLastUpdateReceivers;    // 上次检查接收者存活的时间
+    boolean trackSenderLimits = false; // 是否正在追踪流量控制限制（用于 BPE 计数去重）
+    boolean isSetupElicited = false;   // 是否被 SM 触发需要发送 SETUP 帧
+    boolean hasInitialConnection = false;  // 是否已完成第一次连接（收到第一个 SM）
+    InetSocketAddress endpointAddress = null;    // response channel 的目标地址（仅 response 模式使用）
 }
 
+// 后置填充：避免 SenderFields 与 NetworkPublication 的 final 字段共享缓存行
 class NetworkPublicationPadding3 extends NetworkPublicationSenderFields
 {
     byte p128, p129, p130, p131, p132, p133, p134, p135, p136, p137, p138, p139, p140, p142, p143, p144;
@@ -102,6 +114,23 @@ class NetworkPublicationPadding3 extends NetworkPublicationSenderFields
 
 /**
  * Publication to be sent to connected subscribers.
+ *
+ * <p>NetworkPublication 代表一个通过 UDP 网络发布的流，由 Sender 线程驱动数据发送。
+ * 它持有对 LogBuffer（共享内存）的只读视图，从 senderPosition 扫描可用数据帧并通过
+ * SendChannelEndpoint 发送出去。
+ *
+ * <p>生命周期状态机：
+ * <pre>
+ *   ACTIVE → DRAINING（refCount 降为 0）→ LINGER（等待 lingerTimeoutNs）→ DONE（释放资源）
+ * </pre>
+ *
+ * <p>关键交互：
+ * <ul>
+ *   <li>Sender 调用 send() 发送数据帧、SETUP 帧、心跳帧</li>
+ *   <li>Receiver 收到 SM 帧后调用 onStatusMessage() 更新流量控制窗口</li>
+ *   <li>Receiver 收到 NAK 帧后调用 onNak() 触发重传</li>
+ *   <li>Conductor 调用 updatePublisherPositionAndLimit() 推进 publisherLimit</li>
+ * </ul>
  */
 public final class NetworkPublication
     extends NetworkPublicationPadding3
@@ -109,37 +138,40 @@ public final class NetworkPublication
 {
     enum State
     {
-        ACTIVE, DRAINING, LINGER, DONE
+        ACTIVE,   // 正常运行，接受写入
+        DRAINING, // 客户端关闭，等待 Sender 发完剩余数据
+        LINGER,   // 数据发完，等待 lingerTimeoutNs 后清理（让慢接收者能重传）
+        DONE      // 可以释放 LogBuffer 资源
     }
 
     private final long registrationId;
-    private final long unblockTimeoutNs;
-    private final long connectionTimeoutNs;
-    private final long lingerTimeoutNs;
-    private final long untetheredWindowLimitTimeoutNs;
-    private final long untetheredRestingTimeoutNs;
-    private final long tag;
-    private final long responseCorrelationId;
-    private final int positionBitsToShift;
-    private final int initialTermId;
-    private final int startingTermId;
-    private final int startingTermOffset;
-    private final int termBufferLength;
-    private final int termLengthMask;
-    private final int mtuLength;
-    private final int termWindowLength;
+    private final long unblockTimeoutNs;          // 发布者阻塞超时（默认 10s），超时则强制解锁 term
+    private final long connectionTimeoutNs;       // 连接超时（默认 5s），无 SM 则标记为 disconnected
+    private final long lingerTimeoutNs;           // Linger 阶段等待时间（默认 0 或配置值）
+    private final long untetheredWindowLimitTimeoutNs;   // 非 tether 订阅窗口限制超时
+    private final long untetheredRestingTimeoutNs;       // 非 tether 订阅 Resting 超时
+    private final long tag;                       // 实体标签（用于 tagged channel 查找复用）
+    private final long responseCorrelationId;     // response channel 关联的 Image correlationId
+    private final int positionBitsToShift;        // log2(termBufferLength)，用于 position 计算
+    private final int initialTermId;              // 流的初始 termId（随机值，防止重放）
+    private final int startingTermId;             // 本次 Publication 起始 termId
+    private final int startingTermOffset;         // 本次 Publication 起始 termOffset
+    private final int termBufferLength;           // Term 缓冲区大小（2 的幂次，默认 16MB）
+    private final int termLengthMask;             // termBufferLength - 1，用于取模
+    private final int mtuLength;                  // 最大传输单元（默认 1408 字节）
+    private final int termWindowLength;           // 流量控制窗口（通常 = termBufferLength * 2/3）
     private final int sessionId;
     private final int streamId;
-    private final boolean isExclusive;
-    private final boolean spiesSimulateConnection;
-    private final boolean signalEos;
-    private final boolean isResponse;
-    private volatile boolean hasReceivers;
-    private volatile boolean hasSpies;
-    private volatile boolean isConnected;
-    private volatile boolean isEndOfStream;
-    private volatile boolean hasSenderReleased;
-    private volatile boolean hasReceivedUnicastEos;
+    private final boolean isExclusive;            // 是否独占（ExclusivePublication）
+    private final boolean spiesSimulateConnection;    // Spy 是否模拟连接（影响 isConnected 状态）
+    private final boolean signalEos;              // 是否在流结束时发送 EOS 帧
+    private final boolean isResponse;             // 是否是 response channel（控制模式 = response）
+    private volatile boolean hasReceivers;        // 是否有存活的接收者（livenessTracker 驱动）
+    private volatile boolean hasSpies;            // 是否有 Spy 订阅（Conductor 写，Sender 读）
+    private volatile boolean isConnected;         // 发布者可见的连接状态（客户端用于判断是否建立连接）
+    private volatile boolean isEndOfStream;       // 流是否已结束（发送 EOS 后置 true）
+    private volatile boolean hasSenderReleased;   // Sender 是否已释放（进入 DONE 状态）
+    private volatile boolean hasReceivedUnicastEos;   // 单播模式下是否收到接收者的 EOS SM
     private State state = State.ACTIVE;
 
     private final UnsafeBuffer[] termBuffers;
@@ -407,17 +439,30 @@ public final class NetworkPublication
     /**
      * Process a NAK message so a retransmit can occur.
      *
+     * <p>接收者检测到数据包丢失后发送 NAK 帧，Receiver 线程收到后转发给 Sender 线程，
+     * Sender 调用此方法触发重传。RetransmitHandler 会根据配置的延迟生成器决定何时真正重传，
+     * 以合并多个 NAK 并减少不必要的重传风暴。
+     *
      * @param termId     in which the loss occurred.
      * @param termOffset at which the loss begins.
      * @param length     of the loss.
      */
     public void onNak(final int termId, final int termOffset, final int length)
     {
+        // RetransmitHandler 会根据 FeedbackDelayGenerator 决定延迟多久后调用 resend()
         retransmitHandler.onNak(termId, termOffset, length, termBufferLength, mtuLength, flowControl, this);
     }
 
     /**
      * Process a status message to track connectivity and apply flow control.
+     *
+     * <p>接收者定期发送 SM 帧（Status Message），Sender 线程收到后调用此方法：
+     * <ul>
+     *   <li>若带 EOS 标志，表示接收者已关闭，更新 livenessTracker</li>
+     *   <li>否则刷新接收者活跃时间，防止超时断开</li>
+     *   <li>通过 FlowControl.onStatusMessage() 更新 senderLimit（接收窗口推进）</li>
+     *   <li>第一次收到 SM 时设置 hasInitialConnection，此后停止定期发 SETUP 帧</li>
+     * </ul>
      *
      * @param msg            flyweight over the network packet.
      * @param srcAddress     that the setup message has come from.
@@ -433,16 +478,19 @@ public final class NetworkPublication
 
         if (isEos)
         {
+            // 接收者主动关闭：从活跃接收者集合中移除
             livenessTracker.onRemoteClose(msg.receiverId());
 
             if (!channelEndpoint.udpChannel().isMulticast() &&
                 !channelEndpoint.udpChannel().isMultiDestination())
             {
+                // 单播场景：收到 EOS SM 后标记，后续可触发 Publication 进入 DRAINING
                 hasReceivedUnicastEos = true;
             }
         }
         else
         {
+            // 正常 SM：刷新接收者心跳时间
             livenessTracker.onStatusMessage(msg.receiverId(), timeNs);
         }
 
@@ -451,6 +499,7 @@ public final class NetworkPublication
 
         if (!existingHasReceivers && isLive)
         {
+            // 首次有接收者连接：通知 Conductor 处理 response channel 连接事件
             conductorProxy.responseConnected(responseCorrelationId);
         }
 
@@ -461,11 +510,15 @@ public final class NetworkPublication
 
         if (!hasInitialConnection)
         {
+            // 第一次收到 SM：建立初始连接，停止定期发送 SETUP 帧（除非被 isSetupElicited 触发）
             hasInitialConnection = true;
         }
 
         timeOfLastStatusMessageNs = timeNs;
 
+        // 关键：将 SM 中的接收窗口信息传给 FlowControl，更新 senderLimit
+        // UnicastFlowControl：senderLimit = SM 中的 receiverWindowLength（单接收者）
+        // MinMulticastFlowControl：senderLimit = 所有接收者中最小的窗口（最保守）
         senderLimit.setOrdered(flowControl.onStatusMessage(
             msg,
             srcAddress,
@@ -561,6 +614,10 @@ public final class NetworkPublication
 
     /**
      * {@inheritDoc}
+     *
+     * <p>RetransmitHandler 定时器到期后调用此方法，从 LogBuffer 重新读取数据并发送。
+     * 只重传位于 [senderPosition - termLength/2 - maxMsgLen, senderPosition) 窗口内的数据，
+     * 超出此范围的请求被忽略（数据已被覆盖或过于陈旧）。
      */
     public void resend(final int termId, final int termOffset, final int length)
     {
@@ -568,6 +625,7 @@ public final class NetworkPublication
 
         final long senderPosition = this.senderPosition.get();
         final long resendPosition = computePosition(termId, termOffset, positionBitsToShift, initialTermId);
+        // 重传窗口下界：senderPosition 后退半个 term + 最大消息长度（确保数据仍在 term 中）
         final long bottomResendWindow =
             senderPosition - (termBufferLength >> 1) - FrameDescriptor.computeMaxMessageLength(termBufferLength);
 
@@ -614,37 +672,58 @@ public final class NetworkPublication
         }
     }
 
+    /**
+     * Sender 线程每次 duty cycle 调用，驱动数据发送。
+     *
+     * <p>执行流程：
+     * <ol>
+     *   <li>若尚未建立连接或被 SM 触发，先发送 SETUP 帧（让接收者回 SM 建立连接）</li>
+     *   <li>尝试发送数据帧（sendData）：在流量控制窗口内扫描可用数据并发送</li>
+     *   <li>若无数据可发，检查是否需要发送心跳帧（防止接收者超时断开）</li>
+     *   <li>若仅有 Spy 无真实接收者（spiesSimulateConnection），手动推进 senderPosition</li>
+     *   <li>通知 flowControl.onIdle 更新 senderLimit（流量控制 idle 回调）</li>
+     *   <li>处理重传定时器（RetransmitHandler）</li>
+     * </ol>
+     *
+     * @return 本次发送的字节数
+     */
     int send(final long nowNs)
     {
         final long senderPosition = this.senderPosition.get();
         final int activeTermId = computeTermIdFromPosition(senderPosition, positionBitsToShift, initialTermId);
         final int termOffset = (int)senderPosition & termLengthMask;
 
+        // 未建立初始连接 或 被 SM 触发（需要重新发 SETUP）时，发送 SETUP 帧
         if (!hasInitialConnection || isSetupElicited)
         {
             setupMessageCheck(nowNs, activeTermId, termOffset);
         }
 
+        // 尝试发送数据帧
         int bytesSent = sendData(nowNs, senderPosition, termOffset);
 
         if (0 == bytesSent)
         {
+            // 无数据可发时，检查是否需要发送心跳帧（默认每 500ms 一次）
             bytesSent = heartbeatMessageCheck(nowNs, activeTermId, termOffset, signalEos && isEndOfStream);
 
             if (spiesSimulateConnection && hasSpies && !hasReceivers)
             {
+                // Spy 模拟连接模式：senderPosition 跟着 Spy 最大消费位置推进（不依赖真实接收者 SM）
                 final long newSenderPosition = maxSpyPosition(senderPosition);
                 this.senderPosition.setOrdered(newSenderPosition);
                 senderLimit.setOrdered(flowControl.onIdle(nowNs, newSenderPosition, newSenderPosition, isEndOfStream));
             }
             else
             {
+                // 通知 FlowControl 当前空闲，可能调整 senderLimit
                 senderLimit.setOrdered(flowControl.onIdle(nowNs, senderLimit.get(), senderPosition, isEndOfStream));
             }
 
             updateHasReceivers(nowNs);
         }
 
+        // 处理待重传帧的定时器（NAK 收到后延迟一段时间再真正重传，减少不必要重传）
         retransmitHandler.processTimeouts(nowNs, this);
 
         return bytesSent;
@@ -719,6 +798,14 @@ public final class NetworkPublication
     /**
      * Update the publisher position and limit for flow control as part of the conductor duty cycle.
      *
+     * <p>Conductor 在每个 duty cycle 调用此方法，推进发布者的流量控制限制：
+     * <ul>
+     *   <li>更新 publisherPos counter（客户端通过它感知生产者实际写入位置）</li>
+     *   <li>计算新的 publisherLimit = min(senderPosition, spyPositions) + termWindowLength</li>
+     *   <li>发布新 limit 前先清零已消费的 term，防止读到旧数据（cleanBufferTo）</li>
+     *   <li>若无接收者，将 limit 收紧到 senderPosition（阻止继续写入）</li>
+     * </ul>
+     *
      * @return 1 if the limit has been updated otherwise 0.
      */
     int updatePublisherPositionAndLimit()
@@ -730,10 +817,12 @@ public final class NetworkPublication
             final long producerPosition = producerPosition();
             final long senderPosition = this.senderPosition.getVolatile();
 
+            // 更新 publisherPos counter（写入共享内存，客户端可以读取）
             publisherPos.setOrdered(producerPosition);
 
             if (hasRequiredReceivers() || (spiesSimulateConnection && spyPositions.length > 0))
             {
+                // min(senderPosition, 所有 spy 的消费位置)，确保最慢的消费者不被覆盖
                 long minConsumerPosition = senderPosition;
                 for (final ReadablePosition spyPosition : spyPositions)
                 {
@@ -744,6 +833,7 @@ public final class NetworkPublication
                 final long publisherLimit = this.publisherLimit.get();
                 if (proposedPublisherLimit > publisherLimit)
                 {
+                    // 清零已安全消费的旧 term 数据（minConsumerPosition 后退一个 termLength）
                     cleanBufferTo(minConsumerPosition - termBufferLength);
                     this.publisherLimit.setOrdered(proposedPublisherLimit);
                     workCount = 1;
@@ -751,6 +841,7 @@ public final class NetworkPublication
             }
             else if (publisherLimit.get() > senderPosition)
             {
+                // 无接收者（包括 Spy），将 limit 收紧到 senderPosition 阻止写入，并标记 disconnected
                 if (isConnected)
                 {
                     LogBufferDescriptor.isConnected(metaDataBuffer, false);
@@ -786,16 +877,20 @@ public final class NetworkPublication
     private int sendData(final long nowNs, final long senderPosition, final int termOffset)
     {
         int bytesSent = 0;
+        // 可用发送窗口 = senderLimit（由 FlowControl / SM 更新）- 当前 senderPosition
         final int availableWindow = (int)(senderLimit.get() - senderPosition);
         if (availableWindow > 0)
         {
+            // 扫描限制：不超过一个 MTU，也不超过剩余窗口
             final int scanLimit = Math.min(availableWindow, mtuLength);
             final int activeIndex = indexByPosition(senderPosition, positionBitsToShift);
 
+            // 扫描当前 term 从 termOffset 开始的可用数据（连续已提交的帧）
             final long scanOutcome = scanForAvailability(termBuffers[activeIndex], termOffset, scanLimit);
             final int available = available(scanOutcome);
             if (available > 0)
             {
+                // 设置 ByteBuffer 的 position/limit，直接指向 LogBuffer 内存（零拷贝）
                 final ByteBuffer sendBuffer = sendBuffers[activeIndex];
                 sendBuffer.limit(termOffset + available).position(termOffset);
 
@@ -803,27 +898,30 @@ public final class NetworkPublication
                 {
                     timeOfLastDataOrHeartbeatNs = nowNs;
                     trackSenderLimits = true;
-
+                    // available 是实际数据字节数，padding 是对齐填充，senderPosition 推进总量
                     bytesSent = available + padding(scanOutcome);
                     this.senderPosition.setOrdered(senderPosition + bytesSent);
                 }
                 else
                 {
+                    // 发送不完整（OS 缓冲区满）
                     shortSends.increment();
                 }
             }
             else if (available < 0)
             {
+                // available < 0 表示扫描到 padding 帧（term 末尾的填充），说明被流量控制限制
                 if (trackSenderLimits)
                 {
                     trackSenderLimits = false;
-                    senderBpe.incrementOrdered();
+                    senderBpe.incrementOrdered();          // Back Pressure Events 计数
                     senderFlowControlLimits.incrementOrdered();
                 }
             }
         }
         else if (trackSenderLimits)
         {
+            // senderLimit 等于 senderPosition：流量控制窗口耗尽，Sender 被阻塞
             trackSenderLimits = false;
             senderBpe.incrementOrdered();
             senderFlowControlLimits.incrementOrdered();

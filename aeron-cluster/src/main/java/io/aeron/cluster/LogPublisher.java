@@ -35,9 +35,40 @@ import static io.aeron.cluster.client.AeronCluster.SESSION_HEADER_LENGTH;
 import static io.aeron.logbuffer.FrameDescriptor.FRAME_ALIGNMENT;
 import static org.agrona.BitUtil.align;
 
+/**
+ * <b>【LogPublisher - Raft 日志写入核心】</b>
+ *
+ * <p>LogPublisher 是 Aeron Cluster Leader 写入 Raft 日志的唯一入口。它封装了一个
+ * {@link ExclusivePublication}，将所有集群事件（客户端消息、Session 开关、定时器、
+ * 领导权变更等）序列化后追加到共享的日志流中。
+ *
+ * <p><b>核心设计：日志 = Aeron Publication（MDC 多目标广播）</b>
+ * <pre>
+ *   Leader
+ *     └─ ExclusivePublication (MDC Manual)
+ *           ├─ 本地 Archive（录制日志）
+ *           ├─ Follower-1 LogSubscription
+ *           ├─ Follower-2 LogSubscription
+ *           └─ Follower-N LogSubscription
+ * </pre>
+ *
+ * <p>Leader 只需调用一次 {@code publication.offer()} 即可同时写入本地 Archive 和所有
+ * Follower（Aeron MDC：Multi-Destination-Cast）。这是相比传统 Raft（需要逐一发 RPC）的
+ * 巨大性能优势。
+ *
+ * <p><b>写入的事件类型（SBE 编码）：</b>
+ * <ul>
+ *   <li>{@link #appendMessage}：客户端业务消息（带 leadershipTermId + clusterSessionId + timestamp）</li>
+ *   <li>{@link #appendSessionOpen}：Session 建立事件</li>
+ *   <li>{@link #appendSessionClose}：Session 关闭事件（tryClaim 零拷贝写入）</li>
+ *   <li>{@link #appendTimer}：定时器触发事件</li>
+ *   <li>{@link #appendClusterAction}：快照/终止等集群动作</li>
+ *   <li>{@link #appendNewLeadershipTermEvent}：新 Leader 任期开始事件（关键：含 termBaseLogPosition）</li>
+ * </ul>
+ */
 final class LogPublisher
 {
-    private static final int SEND_ATTEMPTS = 3;
+    private static final int SEND_ATTEMPTS = 3;  // 写入重试次数（背压时最多重试3次）
 
     private final MessageHeaderEncoder messageHeaderEncoder = new MessageHeaderEncoder();
     private final SessionMessageHeaderEncoder sessionHeaderEncoder = new SessionMessageHeaderEncoder();
@@ -48,10 +79,10 @@ final class LogPublisher
     private final NewLeadershipTermEventEncoder newLeadershipTermEventEncoder = new NewLeadershipTermEventEncoder();
     private final UnsafeBuffer sessionHeaderBuffer = new UnsafeBuffer(new byte[SESSION_HEADER_LENGTH]);
     private final ExpandableArrayBuffer expandableArrayBuffer = new ExpandableArrayBuffer();
-    private final BufferClaim bufferClaim = new BufferClaim();
+    private final BufferClaim bufferClaim = new BufferClaim(); // tryClaim 零拷贝写入用
 
-    private final String destinationChannel;
-    private ExclusivePublication publication;
+    private final String destinationChannel; // MDC 目标 channel 模板（log endpoint）
+    private ExclusivePublication publication; // 底层 Aeron Publication（MDC Manual 模式）
 
     LogPublisher(final String destinationChannel)
     {
@@ -105,6 +136,38 @@ final class LogPublisher
         }
     }
 
+    /**
+     * <b>步骤 3/5</b>：追加客户端业务消息到 Raft 日志。
+     * 由 {@code ConsensusModuleAgent.onIngressMessage}（步骤 2/5）在 Leader 节点上调用。
+     *
+     * <p>消息格式：[SessionMessageHeader(SBE)] + [业务 payload]
+     * <ul>
+     *   <li>sessionHeader 包含 leadershipTermId（任期标识）、clusterSessionId（会话ID）、
+     *       timestamp（集群逻辑时钟）——后两者保证所有节点重放时取到同一时间戳，状态机确定性</li>
+     *   <li>使用 {@link ExclusivePublication#offer(DirectBuffer, int, int, DirectBuffer, int, int, ReservedValueSupplier)}
+     *       双缓冲 offer，将 header 和 payload 合并为一个 Aeron 帧，零拷贝写入</li>
+     * </ul>
+     *
+     * <p><b>本步骤一次写入完成"持久化 + 复制"双重职责</b>——这是 Aeron Cluster 相对传统 Raft 的关键架构优化：
+     * <ul>
+     *   <li>该 {@code publication} 是 <b>MDC（Multi-Destination Cast）Publication</b>，
+     *       目的地是 <i>每个 Follower 的 log 端点</i>；一次 offer 即向所有 Follower 广播（O(1) 而非 O(N) 串行 RPC）。</li>
+     *   <li>同一份 log Publication 又被 Leader 的 <b>Archive 在本地录制</b>，落盘即"日志持久化"——
+     *       不需要单独的日志写盘代码。Follower 接收后同样录制到自己的 Archive。</li>
+     *   <li>因此一次 offer 同时让消息进入：① Leader 本地持久化、② 所有 Follower 的网络复制队列。</li>
+     * </ul>
+     *
+     * <p><b>注意：offer 返回 &gt; 0 仅意味着写入 LogBuffer 成功，不代表已提交（committed）。</b>
+     * 共识提交的判定由 ConsensusModuleAgent 维护：它跟踪每个 Follower 通过 consensus 通道回传的
+     * AppendPosition，当 quorum 个成员位置 &ge; X 时，把共享内存 Counter
+     * {@code commitPosition} 推进到 X（见 ConsensusModuleAgent.updateCommitPosition）。
+     * 这个 Counter 就是步骤 4/5 中 {@code BoundedLogAdapter} 的轮询上界。
+     *
+     * <p>SEND_ATTEMPTS 多次重试：吸收短暂背压；超过仍失败则返回非正错误码，
+     * 由调用方（ConsensusModuleAgent）决定 ABORT ingress 推进、下轮再投。
+     *
+     * @return 写入后的日志位置（> 0），或 Publication 的错误码（&lt; 0 表示背压/关闭等）
+     */
     long appendMessage(
         final long leadershipTermId,
         final long clusterSessionId,
@@ -113,6 +176,7 @@ final class LogPublisher
         final int offset,
         final int length)
     {
+        // Flyweight 编码：sessionHeaderBuffer 是常驻字段，仅原地改写三个字段
         sessionHeaderEncoder
             .leadershipTermId(leadershipTermId)
             .clusterSessionId(clusterSessionId)
@@ -122,6 +186,7 @@ final class LogPublisher
         long position;
         do
         {
+            // 双缓冲 offer：header + payload 合并为单帧写入 LogBuffer（MDC 广播给所有 Follower + Archive 本地录制）
             position = publication.offer(sessionHeaderBuffer, 0, SESSION_HEADER_LENGTH, buffer, offset, length, null);
 
             if (position > 0)

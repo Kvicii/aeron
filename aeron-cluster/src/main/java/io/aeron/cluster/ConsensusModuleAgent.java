@@ -66,39 +66,72 @@ import static io.aeron.cluster.service.ClusteredServiceContainer.Configuration.M
 import static io.aeron.exceptions.AeronException.Category.WARN;
 import static java.util.concurrent.TimeUnit.*;
 
+/**
+ * <b>【ConsensusModuleAgent - Aeron Cluster 核心调度器】</b>
+ *
+ * <p>ConsensusModuleAgent 是整个 Aeron Cluster 的大脑，运行在专用的 ConsensusModule 线程中，
+ * 负责协调 Raft 共识协议的所有关键职责：
+ * <ul>
+ *   <li><b>选举管理</b>：创建和驱动 {@link Election} 状态机，完成 Leader 选举</li>
+ *   <li><b>日志追加</b>：Leader 通过 {@link LogPublisher} 将客户端消息追加到 Raft 日志</li>
+ *   <li><b>提交位置推进</b>：Leader 收集所有 Follower 的 appendPosition，
+ *       计算 quorumPosition（多数派最小位置），更新 commitPosition 计数器</li>
+ *   <li><b>日志分发</b>：Follower 通过 {@link LogAdapter} 消费来自 Leader 的日志流，
+ *       回调各类事件处理器（Session 开关、定时器、业务消息）</li>
+ *   <li><b>快照管理</b>：触发服务快照，将状态持久化到 Archive，更新 RecordingLog</li>
+ *   <li><b>Session 管理</b>：处理客户端连接/认证/关闭，维护 SessionByIdMap</li>
+ * </ul>
+ *
+ * <p><b>线程模型：单线程无锁</b>
+ * <pre>
+ *   ConsensusModule Thread
+ *       └─ ConsensusModuleAgent.doWork()
+ *             ├─ slowTickWork()         // 慢速任务（10ms 周期）
+ *             ├─ consensusAdapter.poll() // 处理其他节点的共识消息（选举/心跳）
+ *             ├─ election.doWork()      // 选举进行中
+ *             └─ consensusWork()        // 常规运行（ingress → log → egress）
+ * </pre>
+ *
+ * <p><b>Raft 提交位置计算（quorumPosition）：</b>
+ * <pre>
+ *   rankedPositions[] 存储所有 Follower 的 appendPosition，排序后取第 quorumThreshold 个
+ *   quorumThreshold = (N+1)/2（多数派）
+ *   commitPosition = min(leaderAppendPosition, rankedPositions[quorumThreshold-1])
+ * </pre>
+ */
 final class ConsensusModuleAgent
     implements Agent, IdleStrategy, TimerService.TimerHandler, ConsensusModuleSnapshotListener, ConsensusModuleControl
 {
-    static final long SLOW_TICK_INTERVAL_NS = MILLISECONDS.toNanos(10);
+    static final long SLOW_TICK_INTERVAL_NS = MILLISECONDS.toNanos(10); // 慢速任务周期（10ms）
     static final short APPEND_POSITION_FLAG_NONE = 0;
-    static final short APPEND_POSITION_FLAG_CATCHUP = 1;
+    static final short APPEND_POSITION_FLAG_CATCHUP = 1; // Follower 追赶阶段的 appendPosition 标志
 
-    private final long sessionTimeoutNs;
-    private final long leaderHeartbeatIntervalNs;
-    private final long leaderHeartbeatTimeoutNs;
+    private final long sessionTimeoutNs;          // 客户端 Session 超时时间
+    private final long leaderHeartbeatIntervalNs; // Leader 心跳发送间隔
+    private final long leaderHeartbeatTimeoutNs;  // Follower 认定 Leader 失联的超时
     private long unavailableCounterHandlerRegistrationId;
     private long nextSessionId = 1;
 
-    private long leadershipTermId = NULL_VALUE;
-    private long expectedAckPosition = 0;
+    private long leadershipTermId = NULL_VALUE;   // 当前任期 ID
+    private long expectedAckPosition = 0;         // 期望服务 ACK 的日志位置（快照同步用）
     private long serviceAckId = 0;
     private long terminationPosition = NULL_POSITION;
-    private long notifiedCommitPosition = 0;
-    private long lastAppendPosition = NULL_POSITION;
-    private long timeOfLastLogUpdateNs = 0;
+    private long notifiedCommitPosition = 0;      // 已通知服务的提交位置
+    private long lastAppendPosition = NULL_POSITION; // 上次发送给 Leader 的 appendPosition
+    private long timeOfLastLogUpdateNs = 0;       // 上次收到 Leader 日志更新的时间（Follower 超时检测）
     private long timeOfLastAppendPositionUpdateNs = 0;
     private long timeOfLastAppendPositionSendNs = 0;
     private long timeOfLastLeaderUpdateNs;
     private long slowTickDeadlineNs = 0;
     private long markFileUpdateDeadlineNs = 0;
 
-    private final ClusterMember[] activeMembers;
-    private final ClusterMember thisMember;
-    private final long[] rankedPositions;
+    private final ClusterMember[] activeMembers;  // 集群所有成员列表
+    private final ClusterMember thisMember;        // 本节点
+    private final long[] rankedPositions;          // 排序后的 appendPosition 数组（用于计算 quorum）
     private final long[] serviceClientIds;
     private final int serviceCount;
     private final int memberId;
-    private final Counter commitPosition;
+    private final Counter commitPosition;          // 已提交日志位置（共享内存计数器，服务层读取）
 
     private long logPublicationChannelTag;
     private ReadableCounter appendPosition = null;
@@ -338,6 +371,17 @@ final class ConsensusModuleAgent
 
     /**
      * {@inheritDoc}
+     *
+     * <p><b>ConsensusModuleAgent 主循环（每轮调用一次）：</b>
+     * <ol>
+     *   <li>{@code slowTickWork}：每 10ms 执行一次的慢速任务
+     *       （MarkFile 更新、Leader 心跳、Session 超时、Archive 信号轮询、选举超时检查）</li>
+     *   <li>{@code consensusAdapter.poll()}：处理其他节点发来的共识消息
+     *       （CanvassPosition、RequestVote、Vote、NewLeadershipTerm、AppendPosition、CommitPosition）</li>
+     *   <li>{@code election.doWork()}：选举进行中时驱动选举状态机</li>
+     *   <li>{@code consensusWork()}：选举完成后的常规工作
+     *       （ingress 接收客户端消息 → logPublisher 追加 → egressPublisher 响应）</li>
+     * </ol>
      */
     public int doWork()
     {
@@ -351,16 +395,19 @@ final class ConsensusModuleAgent
         {
             if (nowNs >= slowTickDeadlineNs)
             {
+                // 慢速任务：心跳、超时检查、MarkFile 刷新等（10ms 周期）
                 final int slowTickWorkCount = slowTickWork(nowNs);
 
                 workCount += slowTickWorkCount;
                 slowTickDeadlineNs = slowTickWorkCount > 0 ? nowNs + 1 : nowNs + SLOW_TICK_INTERVAL_NS;
             }
 
+            // 轮询共识通道：处理来自其他节点的选举/心跳消息
             workCount += consensusAdapter.poll();
 
             if (null != election)
             {
+                // 选举进行中：驱动 Election 状态机（CANVASS → NOMINATE → BALLOT → LEADER/FOLLOWER READY）
                 workCount += election.doWork(nowNs);
             }
             else
@@ -760,6 +807,28 @@ final class ConsensusModuleAgent
         }
     }
 
+    /**
+     * <b>步骤 2/5</b>：Leader 收到客户端通过 {@link io.aeron.cluster.client.AeronCluster#offer(DirectBuffer, int, int)}
+     * 写入 ingress 的 SessionMessage，由 IngressAdapter（ControlledFragmentAssembler）回调到此。
+     * <p>
+     * 本方法是命令进入共识流程的关卡，做四件事：
+     * <ol>
+     *   <li><b>任期校验</b>：{@code leadershipTermId} 必须等于当前任期，过期任期的消息直接丢弃，
+     *       防止客户端在旧 Leader 上残留的会话误污染新任期日志。</li>
+     *   <li><b>角色校验</b>：仅 LEADER 处理 ingress；如果本节点已降级为 Follower/Candidate
+     *       则静默丢弃（客户端将通过 NewLeader 事件重定向到新 Leader 后重试）。</li>
+     *   <li><b>会话校验</b>：会话存在且 OPEN，否则丢弃。</li>
+     *   <li><b>追加到 Raft 日志</b>：调用 {@link LogPublisher#appendMessage}（步骤 3/5），
+     *       打上集群逻辑时间戳 {@code clusterClock.time()} 一并写入。</li>
+     * </ol>
+     * 背压处理：当 {@code logPublisher.appendMessage} 返回非正（日志 Publication 被背压/暂时不可发），
+     * 返回 {@link ControlledFragmentHandler.Action#ABORT} 让 ControlledFragmentAssembler
+     * <b>不推进 ingress 订阅位置</b>，下一轮 doWork 会重新投递同一帧——保证消息不丢失且不重复入日志。
+     * <p>
+     * 副作用：成功写入后刷新会话最近活跃时间，避免被会话超时清理。
+     *
+     * @return CONTINUE 表示该 ingress 帧已消费完毕；ABORT 表示本轮放弃、下轮再试。
+     */
     ControlledFragmentAssembler.Action onIngressMessage(
         final long leadershipTermId,
         final long clusterSessionId,
@@ -767,12 +836,15 @@ final class ConsensusModuleAgent
         final int offset,
         final int length)
     {
+        // 任期 + 角色双重门禁：旧任期或非 Leader 的消息一概不进日志
         if (leadershipTermId == this.leadershipTermId && Cluster.Role.LEADER == role)
         {
             final ClusterSession session = sessionByIdMap.get(clusterSessionId);
             if (null != session && session.isOpen())
             {
+                // 集群逻辑时间戳：所有节点重放时使用同一时间戳，保证状态机确定性
                 final long timestamp = clusterClock.time();
+                // 步骤 3/5：写入 log Publication（MDC），同时实现 "Archive 录制持久化"与"广播给 Follower"
                 if (logPublisher.appendMessage(
                     leadershipTermId, clusterSessionId, timestamp, buffer, offset, length) > 0)
                 {
@@ -780,6 +852,7 @@ final class ConsensusModuleAgent
                 }
                 else
                 {
+                    // 日志背压：让 IngressAdapter 不推进位置，下一轮重新投递同一帧
                     return ControlledFragmentHandler.Action.ABORT;
                 }
             }

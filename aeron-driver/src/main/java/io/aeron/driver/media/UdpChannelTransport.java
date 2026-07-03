@@ -40,7 +40,23 @@ import static java.net.StandardSocketOptions.SO_RCVBUF;
 import static java.net.StandardSocketOptions.SO_SNDBUF;
 
 /**
- * Base class for UDP channel transports which is specialised for send or receive endpoints.
+ * UDP 传输层抽象基类，由发送端（SendChannelEndpoint）和接收端（ReceiveChannelEndpoint）专化。
+ *
+ * <p>单播 vs 组播的 Socket 差异（由 openDatagramChannel 体现）：
+ * <pre>
+ *   单播：
+ *     sendDatagramChannel == receiveDatagramChannel（同一个 socket）
+ *     bind(localAddress:port) + connect(remoteAddress)
+ *
+ *   组播：
+ *     receiveDatagramChannel 单独创建（需要 SO_REUSEADDR + 绑定组播端口 + joinGroup）
+ *     sendDatagramChannel 设置 IP_MULTICAST_IF（出口网卡）和 IP_MULTICAST_TTL
+ *     两者可能是同一个 channel，也可能分离（取决于是否有 connectAddress）
+ * </pre>
+ *
+ * <p>与 NIO Selector 的集成：
+ * receiveDatagramChannel 注册到 UdpTransportPoller（基于 NIO Selector），
+ * Receiver/Sender 线程调用 poller.pollTransports() 驱动读取。
  */
 public abstract class UdpChannelTransport implements AutoCloseable
 {
@@ -81,7 +97,7 @@ public abstract class UdpChannelTransport implements AutoCloseable
 
     private UdpTransportPoller transportPoller;
     private InetSocketAddress bindAddress;
-    private final InetSocketAddress endPointAddress;
+    private final InetSocketAddress endPointAddress;  // 组播时为组播组地址:端口，单播时为远端地址:端口
     private final AtomicCounter invalidPackets;
     private final PortManager portManager;
 
@@ -89,7 +105,7 @@ public abstract class UdpChannelTransport implements AutoCloseable
      * Can be used to check if the transport is closed so an operation does not proceed.
      */
     protected boolean isClosed = false;
-    private int multicastTtl = 0;
+    private int multicastTtl = 0;     // 实际生效的 TTL（从 socket 选项回读，0 表示未设置）
     private final int socketSndbufLength;
     private final int socketRcvbufLength;
 
@@ -187,7 +203,22 @@ public abstract class UdpChannelTransport implements AutoCloseable
     }
 
     /**
-     * Open the underlying channel for reading and writing.
+     * 打开底层 DatagramChannel，根据单播/组播分别配置 Socket。
+     *
+     * <p>组播 Socket 初始化流程：
+     * <ol>
+     *   <li>若有 connectAddress（点对点控制通道），接收 channel 需独立创建，
+     *       因为同一个 socket 不能既 connect 又 join 不同地址</li>
+     *   <li>{@code SO_REUSEADDR}：允许多个进程/实例绑定同一组播端口（同机多订阅者场景）</li>
+     *   <li>{@code bind(0.0.0.0:groupPort)}：只绑端口不绑 IP，接收来自任意网卡的组播包</li>
+     *   <li>{@code joinGroup(groupAddr, interface)}：向内核注册 IGMP/MLD 成员关系，
+     *       路由器收到 Membership Report 后开始向该网卡转发组播流</li>
+     *   <li>{@code IP_MULTICAST_IF}：指定组播数据的出口网卡（发送侧）</li>
+     *   <li>{@code IP_MULTICAST_TTL}：限制组播包的路由跳数，防止泄漏到公网</li>
+     * </ol>
+     *
+     * <p>单播 Socket 初始化：
+     * 通过 PortManager 分配/绑定本地端口，sendDatagramChannel 和 receiveDatagramChannel 共用同一个 socket。
      *
      * @param statusIndicator to set for {@link ChannelEndpointStatus} which could be
      *                        {@link ChannelEndpointStatus#ERRORED}.
@@ -197,23 +228,30 @@ public abstract class UdpChannelTransport implements AutoCloseable
         try
         {
             sendDatagramChannel = DatagramChannel.open(udpChannel.protocolFamily());
+            // 默认发送和接收共用同一个 channel（单播场景）
             receiveDatagramChannel = sendDatagramChannel;
 
             if (udpChannel.isMulticast())
             {
                 if (null != connectAddress)
                 {
+                    // 有单独的控制连接地址时，接收需独立 channel（不能 connect 组播地址）
                     receiveDatagramChannel = DatagramChannel.open(udpChannel.protocolFamily());
                 }
 
+                // 允许多个接收者绑定同一端口（同机多 Subscriber 场景）
                 receiveDatagramChannel.setOption(StandardSocketOptions.SO_REUSEADDR, true);
+                // 只绑端口，不绑具体 IP，确保能接收该端口上所有网卡的组播包
                 receiveDatagramChannel.bind(new InetSocketAddress(endPointAddress.getPort()));
+                // 加入组播组：通知内核及路由器此主机关心该组播流
                 receiveDatagramChannel.join(endPointAddress.getAddress(), udpChannel.localInterface());
+                // 指定组播数据包从哪块网卡发送出去
                 sendDatagramChannel.setOption(StandardSocketOptions.IP_MULTICAST_IF, udpChannel.localInterface());
 
                 if (udpChannel.hasMulticastTtl())
                 {
                     sendDatagramChannel.setOption(StandardSocketOptions.IP_MULTICAST_TTL, udpChannel.multicastTtl());
+                    // 回读实际值（OS 可能有上限限制）
                     multicastTtl = sendDatagramChannel.getOption(StandardSocketOptions.IP_MULTICAST_TTL);
                 }
                 else if (context.socketMulticastTtl() != 0)
@@ -224,12 +262,14 @@ public abstract class UdpChannelTransport implements AutoCloseable
             }
             else
             {
+                // 单播：通过 PortManager 分配端口（支持端口范围/通配符），绑定到本地地址
                 bindAddress = portManager.getManagedPort(udpChannel, bindAddress);
                 sendDatagramChannel.bind(bindAddress);
             }
 
             if (null != connectAddress)
             {
+                // connect 后 send() 无需每次指定目标地址，内核可做路由缓存优化
                 sendDatagramChannel.connect(connectAddress);
             }
 
@@ -243,6 +283,7 @@ public abstract class UdpChannelTransport implements AutoCloseable
                 receiveDatagramChannel.setOption(SO_RCVBUF, socketRcvbufLength());
             }
 
+            // 非阻塞模式：配合 NIO Selector（UdpTransportPoller）做无阻塞轮询
             sendDatagramChannel.configureBlocking(false);
             receiveDatagramChannel.configureBlocking(false);
         }

@@ -33,7 +33,31 @@ import static java.lang.System.lineSeparator;
 import static java.net.InetAddress.getByAddress;
 
 /**
- * The media configuration for Aeron UDP channels as an instantiation of the socket addresses for a {@link ChannelUri}.
+ * UDP 频道的媒体层配置，将 {@link ChannelUri} 字符串解析为具体的 Socket 地址。
+ *
+ * <p>三种频道类型（由 {@link #parse} 方法的三条分支决定）：
+ * <pre>
+ *   1. 组播（Multicast）
+ *      URI 示例：aeron:udp?endpoint=224.0.1.1:40123
+ *      端点 IP 落在 224.0.0.0/4 范围 → isMulticast=true
+ *      localInterface 通过网卡选择算法自动匹配，控制地址 = 组播组地址+1
+ *
+ *   2. MDC（Multi-Destination-Cast，单播 Publication 广播给多个 Subscriber）
+ *      Publisher URI：aeron:udp?control=localhost:40124|control-mode=dynamic
+ *      控制通道（control）负责接收 Subscriber 的 SM（Status Message），
+ *      数据通道向已知 Subscriber 列表逐一发送 → hasExplicitControl=true
+ *
+ *   3. 普通单播（Unicast）
+ *      URI 示例：aeron:udp?endpoint=localhost:40123
+ *      单一 remoteData/remoteControl 地址，socket connect 到对端
+ * </pre>
+ *
+ * <p>地址角色说明：
+ * <ul>
+ *   <li>remoteData/localData：数据帧（DATA）收发地址</li>
+ *   <li>remoteControl/localControl：控制帧（SM、NAK、SETUP）收发地址</li>
+ *   <li>组播时 remoteControl = 组播组地址+1（约定控制通道与数据通道在相邻地址）</li>
+ * </ul>
  *
  * @see ChannelUri
  * @see io.aeron.ChannelUriStringBuilder
@@ -218,6 +242,8 @@ public final class UdpChannel
 
             if (endpointAddress.getAddress().isMulticastAddress())
             {
+                // ★ 路径1：组播 (endpoint 地址在 224.0.0.0/4 或 ff00::/8 范围)
+                // 自动选择合适的本地网卡（按路由表/subnet 匹配）
                 final InterfaceSearchAddress searchAddress = getInterfaceSearchAddress(channelUri);
                 final NetworkInterface localInterface = findInterface(searchAddress);
                 final InetSocketAddress resolvedAddress = resolveToAddressOfInterface(localInterface, searchAddress);
@@ -225,6 +251,7 @@ public final class UdpChannel
                 context
                     .isMulticast(true)
                     .localControlAddress(resolvedAddress)
+                    // 控制帧地址 = 组播组地址 + 1（Aeron 约定，区分数据流和控制流）
                     .remoteControlAddress(getMulticastControlAddress(endpointAddress))
                     .localDataAddress(resolvedAddress)
                     .remoteDataAddress(endpointAddress)
@@ -240,12 +267,16 @@ public final class UdpChannel
             }
             else if (null != controlAddress)
             {
+                // ★ 路径2：MDC（Multi-Destination-Cast）
+                // control 参数指定 Publisher 本地监听的控制端口
+                // Subscriber 向该控制端口发送 SM，Publisher 将其加入发送目标列表
                 final String controlVal = channelUri.get(MDC_CONTROL_PARAM_NAME);
                 final String endpointVal = channelUri.get(ENDPOINT_PARAM_NAME);
 
                 String suffix = "";
                 if (requiresAdditionalSuffix)
                 {
+                    // 端口为 0（通配符）时追加唯一后缀，避免多个动态端口通道规范形式冲突
                     suffix = null != tagIdStr ? "#" + tagIdStr : "-" + UNIQUE_CANONICAL_FORM_VALUE.getAndAdd(1);
                 }
 
@@ -254,15 +285,16 @@ public final class UdpChannel
 
                 context
                     .hasExplicitControl(true)
-                    .remoteControlAddress(endpointAddress)
+                    .remoteControlAddress(endpointAddress)  // Subscriber 的 endpoint（发起 SM 的源地址）
                     .remoteDataAddress(endpointAddress)
-                    .localControlAddress(controlAddress)
+                    .localControlAddress(controlAddress)    // Publisher 本地监听控制帧的地址
                     .localDataAddress(controlAddress)
                     .protocolFamily(getProtocolFamily(endpointAddress.getAddress()))
                     .canonicalForm(canonicalForm);
             }
             else
             {
+                // ★ 路径3：普通单播
                 final InterfaceSearchAddress searchAddress = getInterfaceSearchAddress(channelUri);
                 final InetSocketAddress localAddress = searchAddress.getInetAddress().isAnyLocalAddress() ?
                     searchAddress.getAddress() :

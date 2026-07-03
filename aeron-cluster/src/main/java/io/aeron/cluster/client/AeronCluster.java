@@ -399,6 +399,39 @@ public final class AeronCluster implements AutoCloseable
      * Non-blocking publish of a partial buffer containing a message plus session header to a cluster.
      * <p>
      * This version of the method will set the timestamp value in the header to zero.
+     * <p>
+     * <b>命令进入集群的完整链路（步骤 1/5：客户端入口）</b>
+     * <p>
+     * 客户端把业务消息送进集群的第一跳：通过 ingress Publication 向 Leader 节点
+     * 单播一条 SessionMessage。从这里出发，消息将经历共识、复制，并最终在
+     * <i>每个节点</i>（含 Leader 和 Follower）回调到用户的
+     * {@link io.aeron.cluster.service.ClusteredService#onSessionMessage}。
+     * <ol>
+     *   <li><b>步骤 1/5（本方法）</b>：客户端将 [SessionHeader] + [业务 payload]
+     *       通过双缓冲 offer 合并为单帧，写入 ingress Publication。该 Publication
+     *       订阅方仅为 Leader。{@code headerBuffer} 已预先由
+     *       {@link SessionMessageHeaderEncoder} 写入 leadershipTermId / clusterSessionId。</li>
+     *   <li><b>步骤 2/5</b>：Leader 的 ConsensusModule 通过 IngressAdapter 收到该帧，
+     *       回调 {@code ConsensusModuleAgent.onIngressMessage(...)}，校验任期 + 角色 + 会话后
+     *       调 {@link io.aeron.cluster.LogPublisher#appendMessage}。</li>
+     *   <li><b>步骤 3/5</b>：LogPublisher 将消息（携带集群逻辑时间戳）写入 <b>log Publication（MDC）</b>——
+     *       该 Publication 同时被 Leader 的 Archive 录制（持久化）并广播给所有 Follower，
+     *       一次 offer 完成"持久化 + 复制"两件事。</li>
+     *   <li><b>步骤 4/5</b>：Leader 收到 quorum 个 Follower 的 AppendPosition 后推进
+     *       commitPosition 共享计数器；各节点的 ClusteredServiceAgent 通过
+     *       {@code BoundedLogAdapter} 以 commitPosition 为上界轮询日志，只有已提交的
+     *       帧才会被分发。</li>
+     *   <li><b>步骤 5/5</b>：BoundedLogAdapter 按 SBE templateId 路由到
+     *       {@code ClusteredServiceAgent.onSessionMessage(...)}，最终调用用户实现的
+     *       {@link io.aeron.cluster.service.ClusteredService#onSessionMessage}。</li>
+     * </ol>
+     * 关键不变量：
+     * <ul>
+     *   <li>所有节点按 <b>同一份日志、同一种顺序</b> 重放，保证状态机确定性。</li>
+     *   <li>commitPosition 是日志位置（long），而非消息计数——所有节点对齐到位置即对齐到状态。</li>
+     *   <li>非阻塞返回；&lt; 0 表示背压/会话失效，需要调用方按返回码处理（见
+     *       {@link Publication#offer(DirectBuffer, int, int)}）。</li>
+     * </ul>
      *
      * @param buffer containing message.
      * @param offset offset in the buffer at which the encoded message begins.
@@ -407,6 +440,8 @@ public final class AeronCluster implements AutoCloseable
      */
     public long offer(final DirectBuffer buffer, final int offset, final int length)
     {
+        // headerBuffer 已预编码 SessionMessageHeader（leadershipTermId, clusterSessionId, timestamp=0）
+        // 双缓冲 offer：header + 业务 payload 合并成单个 Aeron 帧写入 ingress，避免调用方拷贝
         return publication.offer(headerBuffer, 0, SESSION_HEADER_LENGTH, buffer, offset, length, null);
     }
 

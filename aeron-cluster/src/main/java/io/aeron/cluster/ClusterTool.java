@@ -56,24 +56,69 @@ import io.aeron.config.DefaultType;
  *      describe-latest-cm-snapshot: prints the contents of the latest valid consensus module snapshot.
  *                        is-leader: returns zero if the cluster node is leader, non-zero if not
  * </pre>
+ *
+ * <h2>作用与定位</h2>
+ * Aeron Cluster 集群的命令行运维工具，是集群唯一的「带外（out-of-band）控制平面」入口。
+ * 区别于通过 ClusterClient/AeronCluster 走共识协议提交的「业务命令」，本工具直接读写
+ * 集群节点本地的 {@link ClusterMarkFile}、{@link RecordingLog}、Aeron Archive 录制文件，
+ * 用于运维诊断、灾难恢复和应急操作。
+ *
+ * <h2>整体架构</h2>
+ * <ul>
+ *   <li><b>命令注册表</b>：静态 {@link #COMMANDS} Map 保存所有子命令，键是命令名，值是
+ *       {@link ClusterToolCommand}（封装动作 + 帮助文本），通过 static 块装配，便于子类扩展。</li>
+ *   <li><b>实际操作者</b>：所有命令实现委托给 {@link ClusterToolOperator}，本类只是 CLI 解析层
+ *       和向后兼容的静态门面。</li>
+ *   <li><b>双入口</b>：1) {@link #main(String[])} 解析参数并按命令名分发；
+ *       2) 一组 {@code public static} 方法（如 {@link #snapshot}、{@link #shutdown}）供
+ *       其他 Java 代码以编程方式调用，保持旧版本 API 兼容。</li>
+ * </ul>
+ *
+ * <h2>命令分类</h2>
+ * <ul>
+ *   <li><b>诊断类（只读）</b>：describe / pid / recording-log / list-members / errors /
+ *       describe-latest-cm-snapshot / recovery-plan —— 不改变集群状态。</li>
+ *   <li><b>查询类</b>：is-leader / backup-query —— 用于探活、备份调度。</li>
+ *   <li><b>控制类（运行时）</b>：snapshot / suspend / resume / shutdown / abort —— 通过
+ *       ConsensusModule 的本地控制 Toggle Counter 触发，仅在节点存活时有效。</li>
+ *   <li><b>修复类（离线/灾备）</b>：sort-recording-log / seed-recording-log-from-snapshot /
+ *       invalidate-latest-snapshot —— 直接操作磁盘文件，通常在节点停机时使用。</li>
+ * </ul>
+ *
+ * <h2>典型使用场景</h2>
+ * <ol>
+ *   <li>排查 Follower 不同步：{@code recording-log}、{@code errors} 查看本地日志位置和错误流水。</li>
+ *   <li>触发 Leader 拍快照：{@code snapshot}，常用于在线扩缩容前压缩日志。</li>
+ *   <li>快照损坏回退：{@code invalidate-latest-snapshot}，强制下次启动从上一个快照恢复。</li>
+ *   <li>从快照重建：{@code seed-recording-log-from-snapshot}，丢弃日志只保留快照启动。</li>
+ *   <li>优雅停机：{@code shutdown}（带快照） vs {@code abort}（不带快照）。</li>
+ * </ol>
+ *
+ * <p><b>线程安全</b>：本工具假定单次调用、单进程，不为并发使用而设计。</p>
  */
 @Config(existsInC = false)
 public class ClusterTool
 {
     /**
      * Timeout in nanoseconds for the tool to wait while trying to perform an operation.
+     * <p>工具等待集群响应的超时（纳秒）。控制类命令通过 Toggle Counter 触发后会轮询节点状态，
+     * 超过此时长仍未生效则视为失败。0 表示使用默认值。</p>
      */
     @Config(defaultType = DefaultType.LONG, defaultLong = 0, hasContext = false)
     public static final String AERON_CLUSTER_TOOL_TIMEOUT_PROP_NAME = "aeron.cluster.tool.timeout";
 
     /**
      * Delay in nanoseconds to be applied to an operation such as when the new cluster backup query will occur.
+     * <p>命令延迟参数（纳秒），主要用于 {@code backup-query}：指定从当前时刻起多久后触发下一次
+     * 备份查询，让运维可以按需推迟备份。</p>
      */
     @Config(defaultType = DefaultType.LONG, defaultLong = 0, hasContext = false)
     public static final String AERON_CLUSTER_TOOL_DELAY_PROP_NAME = "aeron.cluster.tool.delay";
 
     /**
      * Property name for setting the channel used for archive replays.
+     * <p>查看快照内容（{@code describe-latest-cm-snapshot}）时，需要让 Archive 回放快照数据到一个
+     * Subscription 上；此属性指定该回放使用的 Aeron 通道，默认 IPC（同进程内）。</p>
      */
     @Config(hasContext = false)
     public static final String AERON_CLUSTER_TOOL_REPLAY_CHANNEL_PROP_NAME = "aeron.cluster.tool.replay.channel";

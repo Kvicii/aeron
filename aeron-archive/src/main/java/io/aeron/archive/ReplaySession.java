@@ -59,9 +59,28 @@ import static org.agrona.BitUtil.align;
  * <li>Stream recorded data into the publication {@link ExclusivePublication}.</li>
  * <li>If the replay is aborted part way through, send a ReplayAborted message and terminate.</li>
  * </ul>
+ *
+ * <p><b>【ReplaySession 回放原理】</b>
+ * <ul>
+ *   <li>ArchiveConductor 收到客户端 ReplayRequest 后创建本类实例，状态机：INIT → REPLAY → INACTIVE → DONE。</li>
+ *   <li>INIT 阶段：打开对应 segment 文件，等待 replay Publication（ExclusivePublication）连接到 Subscriber。</li>
+ *   <li>REPLAY 阶段：从磁盘 segment 文件读取帧到 replayBuffer，校验 checksum，
+ *       修正 sessionId/streamId 后通过 {@link ExclusivePublication#offerBlock} 批量注入 Publication LogBuffer，
+ *       由 Sender 线程发往网络（或本地 IPC）。</li>
+ *   <li>支持 live replay（limitPosition != null）：stopPosition 随活跃录制的 RecordingPos 动态推进，
+ *       实现"追上录制进度后继续等待"的效果。</li>
+ *   <li>segment 内 Term 读完后调用 nextTerm() 切换偏移，segment 读完后 openRecordingSegment() 打开下一个文件。</li>
+ * </ul>
  */
 class ReplaySession implements Session, AutoCloseable
 {
+    /**
+     * 回放会话状态机：
+     * INIT     → 打开 segment 文件，等待 replay Publication 连接
+     * REPLAY   → 循环从磁盘读帧 → offerBlock 到 Publication
+     * INACTIVE → 触发停止（到达 replayLimit / abort / 错误 / Publication 断开）
+     * DONE     → 终态，资源已释放
+     */
     enum State
     {
         INIT, REPLAY, INACTIVE, DONE
@@ -77,16 +96,17 @@ class ReplaySession implements Session, AutoCloseable
     private long replayPosition;
     private long stopPosition;
     private long replayLimit;
-    private volatile long segmentFileBasePosition;
-    private int termBaseSegmentOffset;
-    private int termOffset;
+    private volatile long segmentFileBasePosition;  // 当前 segment 文件对应的流起始绝对位置
+    private int termBaseSegmentOffset;     // 当前 Term 起始在 segment 文件内的偏移
+    private int termOffset;                // 当前 Term 内的帧读取偏移（随 offerBlock 推进）
     private final int streamId;
     private final int termLength;
-    private final int segmentLength;
+    private final int segmentLength;       // 每个 segment 文件的字节大小
 
-    private final long replayBufferAddress;
-    private final Checksum checksum;
+    private final long replayBufferAddress; // replayBuffer 的堆外地址（用于 checksum 计算）
+    private final Checksum checksum;        // 可选的帧级别校验和验证（回放时校验完整性）
 
+    // 回放专用 ExclusivePublication：将磁盘帧注入 LogBuffer，由 Sender 发往 Subscriber
     private final ExclusivePublication publication;
     private final ControlSession controlSession;
     private final CachedEpochClock epochClock;
@@ -321,6 +341,32 @@ class ReplaySession implements Session, AutoCloseable
         return 1;
     }
 
+    /**
+     * 核心回放循环（REPLAY 状态下每次 doWork 调用）。
+     *
+     * <p>执行步骤：
+     * <ol>
+     *   <li>检查 Publication 是否仍连接（Subscriber 断开则中止）。</li>
+     *   <li>Live replay：若 replayPosition >= stopPosition，调用 notExtended() 尝试从 limitPosition 推进 stopPosition。</li>
+     *   <li>Term 读完时调用 nextTerm() 切换 termOffset 和 segment 文件。</li>
+     *   <li>仅在 {@link ExclusivePublication#availableWindow()} > 0（有发送窗口）时读取磁盘：
+     *     <ul>
+     *       <li>readRecording()：从 FileChannel 读数据到 replayBuffer（直接内存）。</li>
+     *       <li>逐帧扫描 replayBuffer：
+     *         <ul>
+     *           <li>DATA 帧：校验 checksum（可选），修正 sessionId/streamId，累计 batchOffset。</li>
+     *           <li>PAD 帧：记录 paddingFrameLength，停止当前批次（Padding 单独处理）。</li>
+     *         </ul>
+     *       </li>
+     *       <li>offerBlock()：将整批 DATA 帧一次性注入 Publication LogBuffer（减少 offer 次数）。</li>
+     *       <li>appendPadding()：处理 Padding 帧，保持 Term 对齐。</li>
+     *     </ul>
+     *   </li>
+     * </ol>
+     *
+     * <p>关键设计：回放时不逐帧 offer，而是批量 offerBlock 整批帧，大幅降低调用开销。
+     * sessionId/streamId 需要替换为当前 replay Publication 的值（录制时存的是原始值）。
+     */
     private int replay() throws IOException
     {
         if (!publication.isConnected())
@@ -331,11 +377,13 @@ class ReplaySession implements Session, AutoCloseable
 
         if (null != limitPosition && replayPosition >= stopPosition && notExtended(replayPosition, stopPosition))
         {
+            // live replay：等待 RecordingPos（limitPosition）继续推进 stopPosition
             return 0;
         }
 
         if (termOffset == termLength)
         {
+            // 当前 Term 已读完，切换到下一个 Term（可能触发 segment 文件滚动）
             nextTerm();
         }
 
@@ -343,9 +391,11 @@ class ReplaySession implements Session, AutoCloseable
         if (publication.availableWindow() > 0)
         {
             final long startNs = nanoClock.nanoTime();
+            // 从磁盘 segment 文件读取数据到 replayBuffer（最多读到 stopPosition 或 replayBuffer 容量）
             final int bytesRead = readRecording(stopPosition - replayPosition);
             if (bytesRead > 0)
             {
+                // 使用 replay Publication 自己的 sessionId/streamId 覆盖录制时的原始值
                 final int sessionId = publication.sessionId();
                 final int streamId = publication.streamId();
                 final int remaining = (int)Math.min(replayLimit - replayPosition, LogBufferDescriptor.TERM_MAX_LENGTH);
@@ -367,20 +417,23 @@ class ReplaySession implements Session, AutoCloseable
                     {
                         if (batchOffset + alignedLength > bytesRead)
                         {
-                            break;
+                            break; // 当前帧不完整，等待下次读取
                         }
 
                         if (null != checksum)
                         {
+                            // 校验帧 checksum（存于 sessionId 字段），不匹配则 raiseError
                             verifyChecksum(checksum, batchOffset, alignedLength);
                         }
 
+                        // 将录制时的 sessionId/streamId 替换为本次 replay Publication 的值
                         replayBuffer.putInt(batchOffset + SESSION_ID_FIELD_OFFSET, sessionId, LITTLE_ENDIAN);
                         replayBuffer.putInt(batchOffset + STREAM_ID_FIELD_OFFSET, streamId, LITTLE_ENDIAN);
                         batchOffset += alignedLength;
                     }
                     else if (HDR_TYPE_PAD == frameType)
                     {
+                        // Padding 帧：标记后跳出，稍后用 appendPadding 单独处理
                         paddingFrameLength = frameLength;
                         break;
                     }
@@ -392,6 +445,7 @@ class ReplaySession implements Session, AutoCloseable
 
                 if (batchOffset > 0)
                 {
+                    // 批量注入：将整批 DATA 帧一次性 offerBlock 到 Publication LogBuffer
                     final long position = publication.offerBlock(replayBuffer, 0, batchOffset);
                     if (hasPublicationAdvanced(position, batchOffset))
                     {
@@ -399,12 +453,13 @@ class ReplaySession implements Session, AutoCloseable
                     }
                     else
                     {
-                        paddingFrameLength = 0;
+                        paddingFrameLength = 0; // offerBlock 失败，Padding 也不处理
                     }
                 }
 
                 if (paddingFrameLength > 0)
                 {
+                    // Padding 帧通过 appendPadding 写入，保持 Term 边界对齐
                     final long position = publication.appendPadding(paddingFrameLength - HEADER_LENGTH);
                     if (hasPublicationAdvanced(position, align(paddingFrameLength, FRAME_ALIGNMENT)))
                     {

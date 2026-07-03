@@ -56,22 +56,45 @@ import java.util.concurrent.ThreadLocalRandom;
  *     <li>K = 6 for situations where responses come from single places (i.e. for NAKs, source only retransmit)</li>
  * </ul>
  */
+/**
+ * 组播 NAK 反馈最优随机退避延迟生成器（实现 RFC 5401 §4.2 Optimal Multicast Feedback）。
+ *
+ * <p>为什么需要随机延迟？
+ * 在组播中，N 个接收者同时发现丢包时若立即发 NAK，会导致 NAK 风暴。
+ * 随机退避让各接收者错开 NAK 发送时间，第一个 NAK 触发重传后，
+ * 其他接收者收到数据包即可取消待发的 NAK（NAK 抑制），理论上只产生 1 个 NAK。
+ *
+ * <p>延迟公式（预计算常量后简化为）：
+ * <pre>
+ *   x = Uniform(0, randMax) + baseX
+ *   delay = constantT * ln(x * factorT)
+ * </pre>
+ * 等价于 RFC 5401 的 RandomBackoff 公式，常量在构造时预计算避免热路径中重复 exp/log 运算。
+ *
+ * <p>Aeron 默认值：
+ * <ul>
+ *   <li>maxBackoffT = 60,000,000 ns（60ms）</li>
+ *   <li>groupSize = 10</li>
+ *   <li>推荐 K=4（多点重传）或 K=6（单点重传），K = maxBackoffT / GRTT</li>
+ * </ul>
+ */
 public class OptimalMulticastDelayGenerator implements FeedbackDelayGenerator
 {
-    private final double randMax;
-    private final double baseX;
-    private final double constantT;
-    private final double factorT;
+    // 以下四个值在构造时预计算，避免 generateDelayNs 热路径中重复调用 exp/log
+    private final double randMax;    // λ/maxBackoffT，均匀随机数范围上界
+    private final double baseX;      // λ/(maxBackoffT*(e^λ-1))，x 的最小值偏移（保证延迟 > 0）
+    private final double constantT;  // maxBackoffT/λ，延迟的线性缩放因子
+    private final double factorT;    // (e^λ-1)*(maxBackoffT/λ)，对数内的乘法因子
 
     /**
-     * Create new feedback delay generator based on estimates. Pre-calculating some parameters upfront.
+     * 构造延迟生成器，预计算公式常量。
      *
-     * @param maxBackoffT of the delay interval
-     * @param groupSize   estimate
+     * @param maxBackoffT 最大退避时间（纳秒），应为 K * GRTT（K≥1）
+     * @param groupSize   预估组播接收者数量（影响 λ，进而影响延迟范围和分布）
      */
     public OptimalMulticastDelayGenerator(final double maxBackoffT, final double groupSize)
     {
-        final double lambda = Math.log(groupSize) + 1;
+        final double lambda = Math.log(groupSize) + 1;  // ln(N)+1，随组大小对数增长
 
         this.randMax = lambda / maxBackoffT;
         this.baseX = lambda / (maxBackoffT * (Math.exp(lambda) - 1));

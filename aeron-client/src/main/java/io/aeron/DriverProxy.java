@@ -23,15 +23,38 @@ import org.agrona.concurrent.ringbuffer.RingBuffer;
 import static io.aeron.command.ControlProtocolEvents.*;
 
 /**
- * Separates the concern of communicating with the client conductor away from the rest of the client.
- * <p>
- * For writing commands into the client conductor buffer.
- * <p>
- * <b>Note:</b> this class is not thread safe and is expecting to be called within {@link Aeron.Context#clientLock()}.
+ * 客户端向 Media Driver 发送命令的代理，通过共享内存 RingBuffer 实现 IPC。
+ *
+ * <p>通信架构：
+ * <pre>
+ *   Client Thread
+ *       │  tryClaim(msgType, len)     ← 在 RingBuffer 中原子预留空间
+ *       │  flyweight.wrap(buffer, index) ← 直接写入预留区域（零拷贝）
+ *       │  commit(index)              ← store-release 发布消息
+ *       ▼
+ *   ManyToOneRingBuffer (共享内存，多写一读)
+ *       │
+ *       ▼  Driver Conductor 线程轮询读取
+ *   DriverConductor.onClientCommand(msgType, buffer)
+ * </pre>
+ *
+ * <p>RingBuffer 实现（Agrona ManyToOneRingBuffer）核心特性：
+ * <ul>
+ *   <li>多写一读：多个客户端线程并发写，Driver Conductor 单线程读</li>
+ *   <li>tryClaim：原子 CAS 预留空间，失败返回负值（非阻塞）</li>
+ *   <li>commit：putIntOrdered 写入 msgType 标记帧就绪（store-release）</li>
+ *   <li>消费者心跳：consumerHeartbeatTime 由 Driver 定期更新，客户端用于检测 Driver 存活</li>
+ * </ul>
+ *
+ * <p>每条命令的统一模式：tryClaim → flyweight.wrap 填充 → commit
+ * correlationId 用于匹配 Driver 的异步响应。
+ *
+ * <p><b>注意：</b>非线程安全，需在 {@link Aeron.Context#clientLock()} 保护下调用。
  */
 public final class DriverProxy
 {
     private final long clientId;
+    // Flyweight 对象复用，避免每次命令都分配对象（SBE/Flyweight 模式：wrap 到 buffer 直接读写）
     private final PublicationMessageFlyweight publicationMessage = new PublicationMessageFlyweight();
     private final SubscriptionMessageFlyweight subscriptionMessage = new SubscriptionMessageFlyweight();
     private final RemoveMessageFlyweight removeMessage = new RemoveMessageFlyweight();
@@ -40,6 +63,7 @@ public final class DriverProxy
     private final CounterMessageFlyweight counterMessage = new CounterMessageFlyweight();
     private final StaticCounterMessageFlyweight staticCounterMessageFlyweight = new StaticCounterMessageFlyweight();
     private final RejectImageFlyweight rejectImage = new RejectImageFlyweight();
+    // 指向 Driver 的命令 RingBuffer（ManyToOneRingBuffer，底层是共享内存 MappedByteBuffer）
     private final RingBuffer toDriverCommandBuffer;
 
     /**
@@ -65,22 +89,33 @@ public final class DriverProxy
     }
 
     /**
-     * Instruct the driver to add a concurrent publication.
+     * 向 Driver 发送"添加并发 Publication"命令。
+     *
+     * <p>命令流程（所有命令方法均遵循此模式）：
+     * <ol>
+     *   <li>{@code nextCorrelationId()}：从 RingBuffer 尾部原子自增取得唯一关联 ID</li>
+     *   <li>{@code tryClaim(msgType, length)}：在 RingBuffer 中原子预留帧空间，
+     *       返回写入起始 index；若 RingBuffer 满返回负值</li>
+     *   <li>{@code flyweight.wrap(buffer, index)}：Flyweight 直接映射到预留区域写字段（零拷贝）</li>
+     *   <li>{@code commit(index)}：putIntOrdered 写入消息类型，Driver 轮询时可见</li>
+     * </ol>
      *
      * @param channel  uri in string format.
      * @param streamId within the channel.
-     * @return the correlation id for the command.
+     * @return correlationId，用于匹配 Driver 的异步响应（ON_PUBLICATION_READY 事件）
      */
     public long addPublication(final String channel, final int streamId)
     {
         final long correlationId = toDriverCommandBuffer.nextCorrelationId();
         final int length = PublicationMessageFlyweight.computeLength(channel.length());
+        // 原子预留 RingBuffer 空间；失败（RingBuffer 满）时抛出异常
         final int index = toDriverCommandBuffer.tryClaim(ADD_PUBLICATION, length);
         if (index < 0)
         {
             throw new AeronException("could not write add publication command");
         }
 
+        // Flyweight 直接写入共享内存，无需序列化
         publicationMessage
             .wrap(toDriverCommandBuffer.buffer(), index)
             .streamId(streamId)
@@ -88,6 +123,7 @@ public final class DriverProxy
             .clientId(clientId)
             .correlationId(correlationId);
 
+        // store-release：使 Driver 轮询时可见该帧
         toDriverCommandBuffer.commit(index);
 
         return correlationId;

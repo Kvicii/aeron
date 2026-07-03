@@ -26,15 +26,24 @@ import java.net.InetSocketAddress;
 import static io.aeron.logbuffer.LogBufferDescriptor.computePosition;
 
 /**
- * Default multicast sender flow control strategy.
- * <p>
- * Max of right edges.
- * No tracking of receivers.
+ * 组播默认流控策略（Max Multicast Flow Control）。
+ *
+ * <p>核心规则：与 {@link UnicastFlowControl} 一致——取所有 SM 反馈的最大右沿作为 senderLimit，
+ * 不跟踪接收者列表。换言之，Publisher 按<b>最快接收者</b>的节奏前进。
+ *
+ * <p>后果：慢接收者可能丢失数据。适用于：
+ * <ul>
+ *   <li>实时性优先、允许丢数据的场景（行情、遥测）</li>
+ *   <li>接收者性能相近、无需等待最慢者</li>
+ *   <li>URI 指定 {@code aeron:udp?fc=max}（或不指定，默认即为 max）</li>
+ * </ul>
+ *
+ * <p>相反场景（要求可靠交付给所有接收者）应使用 {@link MinMulticastFlowControl}（木桶流控）。
  */
 public class MaxMulticastFlowControl implements FlowControl
 {
     /**
-     * URI param value to identify this {@link FlowControl} strategy.
+     * URI 参数值标识：{@code aeron:udp?fc=max}
      */
     public static final String FC_PARAM_VALUE = "max";
 
@@ -44,7 +53,7 @@ public class MaxMulticastFlowControl implements FlowControl
     public static final MaxMulticastFlowControl INSTANCE = new MaxMulticastFlowControl();
 
     /**
-     * Multiple of receiver window to allow for a retransmit action.
+     * 单次 NAK 的重传窗口倍数（= receiverWindow × multiple）。
      */
     private static final int RETRANSMIT_RECEIVER_WINDOW_MULTIPLE = 4;
 
@@ -71,7 +80,10 @@ public class MaxMulticastFlowControl implements FlowControl
     }
 
     /**
-     * {@inheritDoc}
+     * 根据 SM 更新 senderLimit：取接收者窗口右沿与当前 senderLimit 的最大值。
+     *
+     * <p>任何接收者的新 SM 都可能推高 senderLimit，但不会下拉——即使慢接收者反馈滞后，
+     * Publisher 也不会等它。
      */
     public long onStatusMessage(
         final StatusMessageFlyweight flyweight,

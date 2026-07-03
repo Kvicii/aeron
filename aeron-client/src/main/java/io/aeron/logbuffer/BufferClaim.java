@@ -174,15 +174,29 @@ public final class BufferClaim
 
     /**
      * Commit the message to the log buffer so that is it available to subscribers.
+     * <p>
+     * 提交 = 把 frame 头部的 {@code frameLength} 字段从 {@link io.aeron.Publication#tryClaim} 时
+     * 写入的“负值”改写成“正的真实帧长”，并以 release-store 写入。这一次写同时完成三件事：
+     * 记录帧长、把帧从“在途”翻转为“已发布”、并以 release 语义把此前写好的 header 与 payload
+     * 一次性对消费端可见（消费端用 volatile 读 {@code frameLength}，看到 {@code > 0} 才投递）。
      */
     public void commit()
     {
+        // claim 区间总长 = HEADER_LENGTH + 请求的 length，正值，作为最终帧长写回首部。
         int frameLength = buffer.capacity();
+
+        // frameLength 在 term buffer 中固定以小端存储（Aeron 线上协议为小端，同一段 buffer
+        // 既被本地消费、又被 Sender 直发网络）；大端机器先反转字节序再写。
         if (ByteOrder.nativeOrder() != LITTLE_ENDIAN)
         {
             frameLength = Integer.reverseBytes(frameLength);
         }
 
+        // 关键一步：ordered 写帧头首 4 字节（FRAME_LENGTH_FIELD_OFFSET = 0）。
+        // 1) 负→正：消费端 frameLengthVolatile() 读到 >0 即视为“已就绪”，开始投递该帧；
+        // 2) putIntOrdered 即 store-release（新版 Agrona 更名为 putIntRelease），与消费端的
+        //    acquire（volatile 读）配对，保证此前写入的 payload/header 先行可见、且不会被
+        //    重排到本次写之后。这是无锁单写发布的核心。
         buffer.putIntOrdered(FRAME_LENGTH_FIELD_OFFSET, frameLength);
     }
 

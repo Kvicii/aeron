@@ -237,6 +237,11 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
                 workCount += pollServiceAdapter();
             }
 
+            // 步骤 4/5：以 commitPosition 为上界轮询日志——仅"已被 quorum 提交"的帧才会被分发到 onSessionMessage
+            //   commitPosition 是 ConsensusModuleAgent 维护的共享内存 Counter（跨进程 mmap）；
+            //   ConsensusModule 与 ClusteredService 跑在不同 Agent（不同线程/进程）但读同一个 Counter，
+            //   实现"共识层 → 状态机层"的零拷贝、零锁同步。Follower 节点同样基于该 Counter 推进，
+            //   保证所有节点按同一份日志、同一顺序、同一上界重放，状态机确定性收敛。
             if (null != logAdapter.image())
             {
                 final int polled = logAdapter.poll(commitPosition.get());
@@ -457,6 +462,26 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         requestedAckPosition = logPosition;
     }
 
+    /**
+     * <b>步骤 5/5（链路终点）</b>：用户业务回调的最后一站。
+     * 由 {@link BoundedLogAdapter#onMessage} 在确认帧已提交（&le; commitPosition）后调用。
+     * <p>
+     * 在调用 {@code service.onSessionMessage} 前必须先做两件状态同步：
+     * <ol>
+     *   <li>{@code this.logPosition = logPosition}：推进本服务已应用的日志游标——
+     *       决定快照位置、决定恢复时从哪里开始重放、决定 ServiceAck 上报给 ConsensusModule 的位置。</li>
+     *   <li>{@code clusterTime = timestamp}：把集群逻辑时钟同步给状态机——
+     *       用户在 {@code service.onSessionMessage} 中调用 {@link io.aeron.cluster.service.Cluster#time()}
+     *       将得到这个值，保证 Leader 与所有 Follower 在执行同一条命令时看到完全一致的"当前时间"，
+     *       消除"非确定性时间源"导致的状态分歧。</li>
+     * </ol>
+     * 之后查出该命令所属的 {@link ClientSession}（若为 service-originated 则为 null），
+     * 进入用户实现的 {@link ClusteredService#onSessionMessage}——状态机在此点 apply 命令。
+     * <p>
+     * 至此，从 {@link io.aeron.cluster.client.AeronCluster#offer} 写入 Leader ingress，
+     * 经 ConsensusModule 入日志、MDC 复制给 Follower、quorum 提交推进 commitPosition、
+     * BoundedLogAdapter 分发，整个链路在每个集群节点上对称完成同一次回调。
+     */
     void onSessionMessage(
         final long logPosition,
         final long clusterSessionId,
@@ -466,10 +491,13 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         final int length,
         final Header header)
     {
+        // 必须在 service 回调前更新游标和集群时间：用户回调内通过 Cluster.time() 读到的就是这个值
         this.logPosition = logPosition;
         clusterTime = timestamp;
+        // service-originated 消息（如 timer trigger 间接产生）clusterSessionId 可能查不到 session，返回 null 合法
         final ClientSession clientSession = sessionByIdMap.get(clusterSessionId);
 
+        // 终点：进入用户 ClusteredService 实现，状态机 apply 这条命令
         service.onSessionMessage(clientSession, timestamp, buffer, offset, length, header);
     }
 
