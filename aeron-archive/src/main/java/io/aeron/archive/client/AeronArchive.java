@@ -289,27 +289,49 @@ public final class AeronArchive implements AutoCloseable
      * <p>
      * Before connecting {@link Context#conclude()} will be called.
      * If an exception occurs then {@link Context#close()} will be called.
+     * <p>
+     * 同步连接入口：本质是把异步握手状态机 {@link AsyncConnect} 原地轮询到完成（阻塞式外观、非阻塞内核）。
+     * 与 Archive 建连不是一次 RPC，而是一条多步握手链（见 {@link AsyncConnect.State}）：
+     * <pre>
+     * AWAIT_SUBSCRIPTION                等 control-response 订阅在 Driver 端就绪（构造时异步发起）
+     *   -&gt; ADD_PUBLICATION             异步添加 control-request Publication（后续所有命令走它）
+     *   -&gt; AWAIT_PUBLICATION_CONNECTED 等该 Publication 与 Archive 联通
+     *   -&gt; SEND_CONNECT_REQUEST        发 connect 请求（携带响应通道/streamId 与凭证）
+     *   -&gt; AWAIT_SUBSCRIPTION_CONNECTED 等响应通道联通
+     *   -&gt; AWAIT_CONNECT_RESPONSE      等 Archive 回执；开启鉴权时可能先被质询
+     *                                    （SEND_CHALLENGE_RESPONSE / AWAIT_CHALLENGE_RESPONSE）
+     *   -&gt; SEND_ARCHIVE_ID_REQUEST / AWAIT_ARCHIVE_ID_RESPONSE  对 1.11+ 协议再查询一次 archiveId
+     *   -&gt; DONE                        组装 AeronArchive（controlSessionId、ArchiveProxy、ControlResponsePoller）
+     * </pre>
+     * 每一步都可能因 Driver/网络未就绪而暂时无法推进，所以用 poll + IdleStrategy 驱动而不是锁或 sleep；
+     * 整个握手受 {@link Context#messageTimeoutNs()} 截止时间约束，超时抛 TimeoutException。
      *
      * @param ctx for connection configuration.
      * @return the newly created Aeron Archive client.
      */
     public static AeronArchive connect(final Context ctx)
     {
+        // 构造 AsyncConnect：内部先 ctx.conclude()（补默认值并校验配置），异步发起 control-response 订阅，
+        // 并按 messageTimeoutNs 记下整个握手的截止时间
         final AsyncConnect asyncConnect = asyncConnect(ctx);
         try
         {
             final IdleStrategy idleStrategy = ctx.idleStrategy();
             AsyncConnect.State previousState = asyncConnect.state();
 
+            // 原地驱动状态机：poll() 每次只处理当前状态的一步推进，未完成返回 null，DONE 时返回客户端实例。
+            // poll() 内部同时做超时检查与 Aeron client invoker 驱动
             AeronArchive aeronArchive;
             while (null == (aeronArchive = asyncConnect.poll()))
             {
                 if (asyncConnect.state() == previousState)
                 {
+                    // 状态未前进：在等外部条件（Driver 注册完成/对端响应），按空闲策略退避，避免空转烧 CPU
                     idleStrategy.idle();
                 }
                 else
                 {
+                    // 状态前进了：链路活跃，重置退避档位（回到最激进档），压低整体握手延迟
                     idleStrategy.reset();
                     previousState = asyncConnect.state();
                 }
@@ -319,6 +341,8 @@ public final class AeronArchive implements AutoCloseable
         }
         catch (final Exception ex)
         {
+            // 失败路径：关闭 asyncConnect（释放已建的订阅/Publication 并 ctx.close()）；
+            // 若 close 再抛异常则作为 suppressed 附加到原异常上，不吞错
             final Exception error = quietClose(ex, asyncConnect);
             LangUtil.rethrowUnchecked(error);
             return null;
@@ -3760,6 +3784,11 @@ public final class AeronArchive implements AutoCloseable
     {
         /**
          * Represents connection state.
+         * <p>
+         * 握手状态机的状态集合，按 step 序号单向推进：
+         * 建响应订阅(0) -&gt; 建请求发布(1-2) -&gt; 发 connect(3) -&gt; 等通道联通与应答(4-5)
+         * -&gt; 可选的 archive-id 查询(6-7) 与鉴权质询(8-9) -&gt; DONE(10)。
+         * 每个状态的推进逻辑见 {@link #poll()} 分发到的同名私有方法。
          */
         public enum State
         {
@@ -3829,6 +3858,9 @@ public final class AeronArchive implements AutoCloseable
         private ArchiveProxy archiveProxy;
         private AeronArchive aeronArchive;
 
+        // 构造即启动：conclude() 补默认值并校验配置；异步发起 control-response 订阅
+        // （附带 unavailable-image 回调：连接建成后响应通道一旦断开，把客户端标记为 DISCONNECTED）；
+        // 同时按 messageTimeoutNs 记下整个握手的截止时间。构造失败时 close() 回收已建资源
         AsyncConnect(final Context ctx)
         {
             ctx.conclude();
@@ -3861,6 +3893,10 @@ public final class AeronArchive implements AutoCloseable
 
         /**
          * Close any allocated resources.
+         * <p>
+         * 半途关闭（未到 DONE）时按“建了什么收什么”回收：订阅/Publication 可能已就绪
+         * （直接 close）也可能还在异步注册中（用 registrationId 异步移除）；
+         * 到 DONE 后资源所有权已移交给 AeronArchive，本方法不再插手。
          */
         public void close()
         {
@@ -3923,13 +3959,18 @@ public final class AeronArchive implements AutoCloseable
 
         /**
          * Poll for a complete connection.
+         * <p>
+         * 状态机唯一驱动入口：每次调用只执行当前状态的一步推进，非阻塞——
+         * 条件不满足时本轮什么都不做，等下次 poll 重试。完成前返回 null，DONE 后返回客户端实例。
          *
          * @return a new {@link AeronArchive} if successfully connected otherwise null.
          */
         @SuppressWarnings("MethodLength")
         public AeronArchive poll()
         {
+            // 每步先检查整体截止时间与线程中断，超时抛 TimeoutException（附带当前 state 便于定位）
             checkDeadline();
+            // Aeron client 若配置为 invoker 模式（无独立 conductor 线程），由本线程代为驱动
             ctx.runInvokers();
 
             switch (state)
@@ -3962,6 +4003,7 @@ public final class AeronArchive implements AutoCloseable
                     sendChallengeResponse();
                     break;
 
+                // 三个等待应答的状态共用一套响应轮询逻辑，靠 correlationId 区分在等哪个应答
                 case AWAIT_CONNECT_RESPONSE:
                 case AWAIT_ARCHIVE_ID_RESPONSE:
                 case AWAIT_CHALLENGE_RESPONSE:
@@ -3978,6 +4020,8 @@ public final class AeronArchive implements AutoCloseable
             return null;
         }
 
+        // 超时看门狗：整个握手共享一个 deadline（构造时按 messageTimeoutNs 设定），
+        // 不是每步单独计时——任何一步卡住都会在同一时限内暴露
         private void checkDeadline()
         {
             if (deadlineNs - ctx.aeron().context().nanoClock().nanoTime() < 0)
@@ -3995,11 +4039,16 @@ public final class AeronArchive implements AutoCloseable
             }
         }
 
+        // 步骤 AWAIT_SUBSCRIPTION：等 Driver 完成 control-response 订阅的异步注册（构造函数里发起）。
+        // 未就绪时 getSubscription 返回 null，本轮空转
         private void awaitSubscription()
         {
             final Subscription subscription = ctx.aeron().getSubscription(subscriptionRegistrationId);
             if (null != subscription)
             {
+                // 响应通道为 response 控制模式（服务端动态回连）时，把订阅的 registrationId
+                // 回填进 control-request channel 的 response-correlation-id 参数，
+                // 让 Archive 能把响应流精确路由回本订阅
                 if (ChannelUri.isControlModeResponse(ctx.controlResponseChannel()))
                 {
                     final ChannelUri requestChannel = ChannelUri.parse(ctx.controlRequestChannel());
@@ -4013,6 +4062,8 @@ public final class AeronArchive implements AutoCloseable
             }
         }
 
+        // 步骤 ADD_PUBLICATION：异步添加 control-request 的 ExclusivePublication。
+        // 幂等设计：首轮发起注册，后续轮次只轮询领取，registrationId 作为“已发起”标记
         private void addPublication()
         {
             final Aeron aeron = ctx.aeron();
@@ -4025,6 +4076,7 @@ public final class AeronArchive implements AutoCloseable
             final ExclusivePublication publication = aeron.getExclusivePublication(publicationRegistrationId);
             if (null != publication)
             {
+                // Publication 就绪：包装成 ArchiveProxy（封装重试/超时/凭证，后续所有归档命令都经它发送）
                 final String clientInfo = "name=" + ctx.clientName() + " " +
                     AeronCounters.formatVersionInfo(AeronArchiveVersion.VERSION, AeronArchiveVersion.GIT_SHA);
                 archiveProxy = new ArchiveProxy(
@@ -4041,6 +4093,8 @@ public final class AeronArchive implements AutoCloseable
             }
         }
 
+        // 步骤 AWAIT_PUBLICATION_CONNECTED：等请求通道与 Archive 联通，
+        // 联通后分配本次 connect 请求的 correlationId（用于匹配应答）
         private void awaitPublicationConnected()
         {
             if (archiveProxy.publication().isConnected())
@@ -4050,6 +4104,9 @@ public final class AeronArchive implements AutoCloseable
             }
         }
 
+        // 步骤 SEND_CONNECT_REQUEST：发送 connect 请求（携带响应通道/streamId，Archive 据此回连）。
+        // 先解析响应通道的实际 endpoint——端口可能配 0 由 OS 分配，未绑定完成时返回 null 下轮再试；
+        // tryConnect 非阻塞，遇背压发不出去也留在本状态下轮重试
         private void sendConnectRequest()
         {
             final String responseChannel = controlResponsePoller.subscription().tryResolveChannelEndpointPort();
@@ -4062,6 +4119,8 @@ public final class AeronArchive implements AutoCloseable
             }
         }
 
+        // 步骤 AWAIT_SUBSCRIPTION_CONNECTED：等响应通道联通（Archive 收到 connect 后开始向响应通道发流），
+        // 联通后转入等待 connect 应答
         private void awaitSubscriptionConnected()
         {
             if (controlResponsePoller.subscription().isConnected())
@@ -4070,6 +4129,8 @@ public final class AeronArchive implements AutoCloseable
             }
         }
 
+        // 步骤 SEND_ARCHIVE_ID_REQUEST：1.11+ 协议在 connect 成功后追加查询 archiveId
+        // （标识具体归档实例，多归档/集群场景用于区分）；发送失败（背压）留在本状态重试
         private void sendArchiveIdRequest()
         {
             if (archiveProxy.archiveId(correlationId, controlSessionId))
@@ -4078,6 +4139,8 @@ public final class AeronArchive implements AutoCloseable
             }
         }
 
+        // 步骤 SEND_CHALLENGE_RESPONSE：鉴权被质询时，把 CredentialsSupplier.onChallenge
+        // 计算出的应答凭证发回 Archive；发送失败（背压）留在本状态重试
         private void sendChallengeResponse()
         {
             if (archiveProxy.tryChallengeResponse(
@@ -4087,6 +4150,8 @@ public final class AeronArchive implements AutoCloseable
             }
         }
 
+        // 三个 AWAIT_*_RESPONSE 状态共用的应答处理：轮询 control-response 通道，
+        // 只认 correlationId 匹配的完整消息（同一响应通道可能承载其他会话/请求的响应，不匹配的忽略）
         private void pollForResponse()
         {
             controlResponsePoller.poll();
@@ -4097,6 +4162,8 @@ public final class AeronArchive implements AutoCloseable
                 controlSessionId = controlResponsePoller.controlSessionId();
                 if (controlResponsePoller.wasChallenged())
                 {
+                    // 鉴权质询分支：交给 CredentialsSupplier 计算应答凭证，
+                    // 换新 correlationId 走质询应答子流程（应答的响应仍回到本方法处理）
                     encodedCredentialsFromChallenge = ctx.credentialsSupplier().onChallenge(
                         controlResponsePoller.encodedChallenge());
 
@@ -4108,6 +4175,8 @@ public final class AeronArchive implements AutoCloseable
                     final ControlResponseCode code = controlResponsePoller.code();
                     if (ControlResponseCode.OK != code)
                     {
+                        // 非 OK 一律失败：先通知 Archive 关闭刚建立的控制会话（避免服务端泄漏），
+                        // 再抛带错误码的 ArchiveException（外层 connect 捕获后统一清理本地资源）
                         archiveProxy.closeSession(controlSessionId);
                         if (ControlResponseCode.ERROR == code)
                         {
@@ -4123,11 +4192,14 @@ public final class AeronArchive implements AutoCloseable
 
                     if (State.AWAIT_ARCHIVE_ID_RESPONSE == state)
                     {
+                        // archive-id 应答到达：握手完成
                         final long archiveId = controlResponsePoller.relevantId();
                         aeronArchive = transitionToDone(archiveId);
                     }
                     else
                     {
+                        // connect 应答到达：按 Archive 端协议版本分流——
+                        // 老协议（<1.11）没有 archiveId 概念，直接完成；新协议再发一轮 archive-id 查询
                         final int archiveProtocolVersion = controlResponsePoller.version();
                         if (archiveProtocolVersion < PROTOCOL_VERSION_WITH_ARCHIVE_ID)
                         {
@@ -4149,6 +4221,8 @@ public final class AeronArchive implements AutoCloseable
             state = newState;
         }
 
+        // 收尾：先发一次 keepAlive 验证控制会话真正可用（发不出去说明链路已坏，主动关会话并报错），
+        // 再组装最终的 AeronArchive 客户端并进入 DONE
         private AeronArchive transitionToDone(final long archiveId)
         {
             if (!archiveProxy.keepAlive(controlSessionId, NULL_VALUE))

@@ -35,6 +35,11 @@ import static io.aeron.CommonContext.MDC_CONTROL_MODE_MANUAL;
 import static io.aeron.CommonContext.MDC_CONTROL_MODE_PARAM_NAME;
 import static io.aeron.CommonContext.SPY_PREFIX;
 
+/**
+ * 缓存行左填充（Left-Hand Side Padding）。
+ * 填充 64 字节，与右侧填充一起将热字段（SubscriptionFields 中的 images 数组等）
+ * 隔离在独立的缓存行，防止与其他字段产生伪共享（False Sharing），提升多核场景下的性能。
+ */
 abstract class SubscriptionLhsPadding
 {
     byte p000, p001, p002, p003, p004, p005, p006, p007, p008, p009, p010, p011, p012, p013, p014, p015;
@@ -93,6 +98,15 @@ abstract class SubscriptionFields extends SubscriptionLhsPadding
  * It is an application's responsibility to {@link #poll} the {@link Subscription} for new messages.
  * <p>
  * <b>Note:</b>Subscriptions are not threadsafe and should not be shared between subscribers.
+ *
+ * <p><b>【Subscription 核心概念】</b>
+ * <ul>
+ *   <li>Subscription 是 Aeron 消息接收的入口，聚合了来自一个或多个 Publisher 的 {@link Image}。</li>
+ *   <li>每个 Publisher 的流（sessionId 唯一）对应一个独立的 {@link Image}（即一片共享内存 LogBuffer）。</li>
+ *   <li>应用层需要主动调用 {@link #poll} 轮询新消息（基于忙轮询或 Idle Strategy 实现低延迟）。</li>
+ *   <li>poll() 使用 round-robin 策略轮询所有活跃 Image，保证各 Publisher 的消息被公平消费。</li>
+ *   <li>images 数组用 volatile 修饰，Driver 线程可安全地增/删 Image（copy-on-write）。</li>
+ * </ul>
  *
  * @see FragmentAssembler
  * @see ControlledFragmentHandler
@@ -187,21 +201,35 @@ public final class Subscription extends SubscriptionFields implements AutoClosea
      */
     public int poll(final FragmentHandler fragmentHandler, final int fragmentLimit)
     {
+        // 读取策略设计要点（为什么这么写）：
+        // 1) 拍快照：一个 Subscription 下可能有多个 Image（一个 Image 对应一个 Publisher 会话）。
+        //    images 数组由 Conductor（Driver 回调）线程在上/下线 Image 时整体替换（写时复制，见
+        //    addImage/removeImage），消费线程在这里只读引用一次存到局部变量，整个 poll 过程基于这份
+        //    快照。这样无需加锁就能与 Conductor 线程并发：要么看到旧数组、要么看到新数组，绝不会看到
+        //    被并发改坏的中间状态。
         final Image[] images = this.images;
         final int length = images.length;
         int fragmentsRead = 0;
 
+        // 2) round-robin（环形轮询）：每次 poll 的起点比上次后移一位，而不是固定从 0 开始。
+        //    原因是 fragmentLimit 是“本次 poll 跨所有 Image 的总配额”，如果每次都从 images[0] 读起，
+        //    高流量的前几个 Image 会先把配额吃光，排在后面的 Image 长期得不到读取机会（饿死）。
+        //    后移起点让每个 Image 轮流“坐头把交椅”，保证公平、避免饥饿。
         int startingIndex = roundRobinIndex++;
         if (startingIndex >= length)
         {
             roundRobinIndex = startingIndex = 0;
         }
 
+        // 3) 两段式遍历实现环形：先从 startingIndex 扫到数组末尾……
+        //    每个 Image 拿到的是“剩余配额”（fragmentLimit - fragmentsRead），配额耗尽即提前停止，
+        //    保证整批不超过 fragmentLimit，给 doWork 调用方一个可预期的处理上限（背压/延迟可控）。
         for (int i = startingIndex; i < length && fragmentsRead < fragmentLimit; i++)
         {
             fragmentsRead += images[i].poll(fragmentHandler, fragmentLimit - fragmentsRead);
         }
 
+        // ……再从头扫回到 startingIndex，两段拼起来正好覆盖全部 Image 一圈。
         for (int i = 0; i < startingIndex && fragmentsRead < fragmentLimit; i++)
         {
             fragmentsRead += images[i].poll(fragmentHandler, fragmentLimit - fragmentsRead);

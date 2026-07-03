@@ -66,16 +66,42 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
 import static org.agrona.collections.Hashing.compoundKey;
 
 /**
- * Aggregator of multiple {@link NetworkPublication}s onto a single transport channel for the
- * sending of data and setup frames plus the receiving of status and NAK frames.
+ * 发送通道端点：将多个 {@link NetworkPublication} 聚合到单一 UDP 传输层，
+ * 负责数据帧/SETUP 帧的发送，以及 SM（StatusMessage）/NAK 帧的接收与分发。
+ *
+ * <p>三种发送模式（由 multiSndDestination 决定）：
+ * <pre>
+ *   1. 单播/组播（multiSndDestination == null）
+ *      socket 已 connect 到固定地址，直接 write(buffer)（无需每次指定目标）
+ *
+ *   2. MDC-Manual（control-mode=manual）
+ *      目标地址由用户通过 addDestination() API 手动添加
+ *      multiSndDestination = ManualSndMultiDestination
+ *
+ *   3. MDC-Dynamic（control-mode=dynamic）
+ *      目标地址由 Subscriber 发送 SM 时动态注册
+ *      multiSndDestination = DynamicSndMultiDestination
+ * </pre>
+ *
+ * <p>控制帧接收（Sender 线程调用）：
+ * <ul>
+ *   <li>{@link #onStatusMessage}：更新流控窗口，或触发 SETUP 重发（新 Subscriber 加入时）</li>
+ *   <li>{@link #onNakMessage}：触发 NetworkPublication 重传指定 termId/termOffset 的数据</li>
+ * </ul>
+ *
+ * <p>refCount：多个 NetworkPublication 可共享同一 SendChannelEndpoint（相同 channel URI），
+ * 最后一个 Publication 关闭时 refCount 归零，endpoint 才真正关闭。
  */
 public class SendChannelEndpoint extends UdpChannelTransport
 {
+    // 5 秒无 SM 则认为目标地址失效，触发重新解析（DNS 变更场景）
     static final long DESTINATION_TIMEOUT = TimeUnit.SECONDS.toNanos(5);
 
     private int refCount = 0;
     private long timeOfLastResolutionNs;
+    // sessionId+streamId → NetworkPublication 映射，用于将接收到的 SM/NAK 路由到正确的 Publication
     private final Long2ObjectHashMap<NetworkPublication> publicationBySessionAndStreamId = new Long2ObjectHashMap<>();
+    // MDC 模式下的多目标地址管理（null 表示单播/组播模式）
     private final MultiSndDestination multiSndDestination;
     private final AtomicCounter statusMessagesReceived;
     private final AtomicCounter statusMessagesRejected;
@@ -89,7 +115,10 @@ public class SendChannelEndpoint extends UdpChannelTransport
     private AtomicCounter mdcDestinationsCounter;
 
     /**
-     * Construct the sender end for data streams.
+     * 构造发送通道端点。
+     *
+     * <p>MDC 模式判断：isMultiDestination() || isResponseControlMode() 为 true 时，
+     * connectAddress 传 null（socket 不 connect 到固定地址），由 multiSndDestination 管理目标列表。
      *
      * @param udpChannel      configuration for the media.
      * @param statusIndicator to indicate the status of the channel endpoint.
@@ -102,6 +131,7 @@ public class SendChannelEndpoint extends UdpChannelTransport
             udpChannel,
             udpChannel.remoteControl(),
             udpChannel.localControl(),
+            // MDC 模式不 connect 固定地址，数据发送通过 multiSndDestination 逐一发送
             udpChannel.isMultiDestination() || udpChannel.isResponseControlMode() ? null : udpChannel.remoteData(),
             context.senderPortManager(),
             context);
@@ -115,10 +145,12 @@ public class SendChannelEndpoint extends UdpChannelTransport
         MultiSndDestination multiSndDestination = null;
         if (udpChannel.isManualControlMode())
         {
+            // Manual MDC：目标列表由用户 API 管理
             multiSndDestination = new ManualSndMultiDestination(context.senderCachedNanoClock(), errorHandler);
         }
         else if (udpChannel.isDynamicControlMode())
         {
+            // Dynamic MDC：Subscriber 发 SM 时自动注册为目标
             multiSndDestination = new DynamicSndMultiDestination(context.senderCachedNanoClock(), errorHandler);
         }
 
@@ -245,11 +277,16 @@ public class SendChannelEndpoint extends UdpChannelTransport
     }
 
     /**
-     * Send contents of a {@link ByteBuffer} to connected address.
-     * This is used on the sender side for performance over send(ByteBuffer, SocketAddress).
+     * 发送数据帧到已 connect 的地址（单播/组播路径，性能优于 send(buffer, address)）。
+     *
+     * <p>两条发送路径：
+     * <ul>
+     *   <li>单播/组播：socket 已 connect，直接 write(buffer)（系统调用开销最小）</li>
+     *   <li>MDC：委托给 multiSndDestination.send()，内部逐一向目标列表 sendto()</li>
+     * </ul>
      *
      * @param buffer to send
-     * @return number of bytes sent
+     * @return number of bytes sent（MDC 时返回所有目标中发送字节数的最小值）
      */
     public int send(final ByteBuffer buffer)
     {
@@ -266,6 +303,7 @@ public class SendChannelEndpoint extends UdpChannelTransport
 
             if (null == multiSndDestination)
             {
+                // 单播/组播：socket 已 connect，直接 write（内核无需每次查路由）
                 try
                 {
                     sendHook(buffer, connectAddress);
@@ -276,6 +314,7 @@ public class SendChannelEndpoint extends UdpChannelTransport
                 }
                 catch (final PortUnreachableException ignore)
                 {
+                    // 对端 ICMP 端口不可达，忽略（Subscriber 可能尚未就绪）
                 }
                 catch (final IOException ex)
                 {
@@ -284,6 +323,7 @@ public class SendChannelEndpoint extends UdpChannelTransport
             }
             else
             {
+                // MDC：逐一向动态/手动目标列表发送（每个目标都调用一次 sendto）
                 bytesSent = multiSndDestination.send(sendDatagramChannel, buffer, this, bytesToSend);
             }
         }
@@ -351,13 +391,15 @@ public class SendChannelEndpoint extends UdpChannelTransport
     }
 
     /**
-     * Callback back handler for received status messages.
+     * 接收到 SM（StatusMessage）时的处理回调，由 Sender 线程在 NIO Selector 触发后调用。
      *
-     * @param msg            flyweight over the status message.
-     * @param buffer         containing the message.
-     * @param length         of the message.
-     * @param srcAddress     of the message.
-     * @param conductorProxy to send messages back to the conductor.
+     * <p>SM 处理两条路径：
+     * <ol>
+     *   <li>若带有 SEND_SETUP_FLAG：Subscriber 刚上线或重新连接，需要重发 SETUP 帧，
+     *       让 Subscriber 知道 sessionId/streamId/initialTermId 等元数据</li>
+     *   <li>普通 SM：交给 NetworkPublication.onStatusMessage 更新流控窗口，
+     *       同时若 MDC 模式则在 multiSndDestination 注册/刷新该 Subscriber 的地址</li>
+     * </ol>
      */
     public void onStatusMessage(
         final StatusMessageFlyweight msg,
@@ -381,6 +423,7 @@ public class SendChannelEndpoint extends UdpChannelTransport
 
         if (null != multiSndDestination)
         {
+            // Dynamic MDC：将 Subscriber 的源地址注册到目标列表（首次 SM 时加入，后续刷新活跃时间）
             multiSndDestination.onStatusMessage(msg, srcAddress);
         }
 
@@ -388,10 +431,12 @@ public class SendChannelEndpoint extends UdpChannelTransport
         {
             if (SEND_SETUP_FLAG == (msg.flags() & SEND_SETUP_FLAG))
             {
+                // 新 Subscriber：触发 SETUP 帧重发，让其获取流元数据
                 publication.triggerSendSetupFrame(msg, srcAddress);
             }
             else
             {
+                // 普通 SM：更新流控窗口，推进 senderLimit
                 publication.onStatusMessage(msg, srcAddress, conductorProxy);
             }
         }
@@ -430,12 +475,15 @@ public class SendChannelEndpoint extends UdpChannelTransport
     }
 
     /**
-     * Callback back handler for received NAK messages.
+     * 接收到 NAK（Negative Acknowledgment）时的处理回调。
      *
-     * @param msg        flyweight over the NAK message.
-     * @param buffer     containing the message.
-     * @param length     of the message.
-     * @param srcAddress of the message.
+     * <p>NAK 表示 Subscriber 发现 termId:termOffset 处有数据丢失，
+     * 请求 Publisher 重传。NAK 帧包含：sessionId、streamId、termId、termOffset、length。
+     *
+     * <p>组播下的 NAK 抑制：
+     * 接收者在发送 NAK 前会等待一段随机延迟（OptimalMulticastDelayGenerator），
+     * 若在此期间已收到重传数据或看到其他接收者的 NAK，则取消发送。
+     * 因此 Publisher 收到的 NAK 数量理论上接近 1（无论组播组有多少接收者）。
      */
     public void onNakMessage(
         final NakFlyweight msg,
@@ -448,6 +496,7 @@ public class SendChannelEndpoint extends UdpChannelTransport
 
         if (null != publication)
         {
+            // 触发 NetworkPublication 的重传逻辑（从 LogBuffer 中读取对应位置的数据重发）
             publication.onNak(msg.termId(), msg.termOffset(), msg.length());
             nakMessagesReceived.incrementRelease();
         }

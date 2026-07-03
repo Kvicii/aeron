@@ -31,13 +31,42 @@ import org.agrona.ErrorHandler;
 import static io.aeron.logbuffer.FrameDescriptor.*;
 import static io.aeron.protocol.DataHeaderFlyweight.HEADER_LENGTH;
 
+/**
+ * <b>【LogAdapter - Follower 日志消费端】</b>
+ *
+ * <p>LogAdapter 是 Aeron Cluster 中 Follower 节点消费 Raft 日志流的核心组件。
+ * 它订阅来自 Leader 的日志 Publication（通过 {@link Image#boundedControlledPoll}），
+ * 将每个日志帧反序列化后回调 {@link ConsensusModuleAgent} 的对应处理方法。
+ *
+ * <p><b>消费路径：</b>
+ * <pre>
+ *   Leader LogPublisher（MDC）
+ *         │ Aeron 日志流（UDP / IPC）
+ *         ▼
+ *   Follower Image (LogSubscription)
+ *         │ boundedControlledPoll（受 commitPosition 限制，不超前消费）
+ *         ▼
+ *   LogAdapter.onFragment()
+ *         ├─ 分片重组（BEGIN/MID/END Fragment）
+ *         └─ onMessage() → 按 SBE templateId 分发：
+ *               ├─ SessionMessage    → onReplaySessionMessage()
+ *               ├─ SessionOpen       → onReplaySessionOpen()
+ *               ├─ SessionClose      → onReplaySessionClose()
+ *               ├─ TimerEvent        → onReplayTimerEvent()
+ *               ├─ ClusterAction     → onReplayClusterAction()（触发快照等）
+ *               └─ NewLeadershipTerm → onReplayNewLeadershipTermEvent()（任期变更）
+ * </pre>
+ *
+ * <p><b>boundedPoll 的作用</b>：poll 只推进到 {@code commitPosition}，确保 Follower
+ * 不会消费尚未提交（未被多数派确认）的日志条目，保证线性一致性。
+ */
 final class LogAdapter implements ControlledFragmentHandler
 {
     private final int fragmentLimit;
-    private long logPosition;
-    private Image image;
+    private long logPosition;              // 已消费到的日志位置（Image 关闭后保存）
+    private Image image;                   // 来自 Leader 的日志流 Image
     private final ConsensusModuleAgent consensusModuleAgent;
-    private final BufferBuilder builder = new BufferBuilder();
+    private final BufferBuilder builder = new BufferBuilder(); // 分片消息重组缓冲区
     private final MessageHeaderDecoder messageHeaderDecoder = new MessageHeaderDecoder();
     private final SessionOpenEventDecoder sessionOpenEventDecoder = new SessionOpenEventDecoder();
     private final SessionCloseEventDecoder sessionCloseEventDecoder = new SessionCloseEventDecoder();
@@ -93,6 +122,12 @@ final class LogAdapter implements ControlledFragmentHandler
         return image.position();
     }
 
+    /**
+     * 有界轮询日志流，消费不超过 {@code boundPosition} 的帧。
+     *
+     * <p>boundPosition 通常为当前 commitPosition，确保 Follower 只处理已提交的日志条目。
+     * 这是 Raft 安全性保证的关键：Follower 不能将未提交的日志应用到状态机。
+     */
     int poll(final long boundPosition)
     {
         if (null == image)
@@ -100,6 +135,7 @@ final class LogAdapter implements ControlledFragmentHandler
             return 0;
         }
 
+        // boundedControlledPoll：消费至多到 boundPosition，每帧调用 onFragment() 返回 CONTINUE/ABORT/BREAK
         return image.boundedControlledPoll(this, boundPosition, fragmentLimit);
     }
 

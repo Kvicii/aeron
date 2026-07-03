@@ -156,19 +156,36 @@ import static org.agrona.concurrent.status.CountersReader.METADATA_LENGTH;
  * $ java -Doption=value -jar aeron-driver.jar
  * </code>
  *
+ * <p>MediaDriver 是 Aeron 的媒体驱动核心，负责管理网络 I/O 和进程内 IPC 传输。
+ * 内部由三个 Agent 组成：
+ * <ul>
+ *   <li>DriverConductor：指挥官，处理客户端命令、管理 Publication/Subscription/Image 生命周期</li>
+ *   <li>Sender：发送者，从 LogBuffer 读取数据帧并通过 UDP 发送给订阅者</li>
+ *   <li>Receiver：接收者，接收 UDP 数据帧写入 LogBuffer，并发送 NAK/SM 控制帧</li>
+ * </ul>
+ * 支持四种线程模式（ThreadingMode），从完全独立线程到嵌入调用者线程均可配置。
+ *
  * @see Configuration
  */
 @Versioned
 public final class MediaDriver implements AutoCloseable
 {
+    // Windows 平台下是否启用了高分辨率定时器（启动前状态，关闭时恢复）
     private boolean wasHighResTimerEnabled;
+    // 异步任务执行器（1.51+：名字解析等慢操作移出 conductor 线程）：runner=独立线程，invoker=由 conductor 驱动
     private final AgentInvoker asyncTaskExecutorInvoker;
     private final AgentRunner asyncTaskExecutorRunner;
+    // INVOKER 模式：由调用者线程手动驱动所有 Agent，无后台线程
     private final AgentInvoker sharedInvoker;
+    // SHARED 模式：Sender + Receiver + Conductor 共享一个线程
     private final AgentRunner sharedRunner;
+    // SHARED_NETWORK 模式：Sender + Receiver 共享一个网络线程，Conductor 独立线程
     private final AgentRunner sharedNetworkRunner;
+    // DEDICATED / SHARED_NETWORK 模式：Conductor 独立线程
     private final AgentRunner conductorRunner;
+    // DEDICATED 模式：Receiver 独立线程
     private final AgentRunner receiverRunner;
+    // DEDICATED 模式：Sender 独立线程
     private final AgentRunner senderRunner;
     private final Context ctx;
 
@@ -197,18 +214,22 @@ public final class MediaDriver implements AutoCloseable
      */
     private MediaDriver(final Context ctx)
     {
+        // 确保 Aeron 目录存在（默认 /dev/shm/aeron 或系统临时目录）
         ctx.concludeAeronDirectory();
 
+        // 如有需要则重建目录，并校验 socket 缓冲区大小配置
         ensureDirectoryIsRecreated(ctx);
         validateSocketBufferLengths(ctx);
 
         try
         {
+            // conclude() 完成所有 Context 配置：创建 CnC 文件、分配 CountersManager 等共享内存
             ctx.conclude();
             this.ctx = ctx;
             final AtomicCounter errorCounter = ctx.systemCounters().get(ERRORS);
             final ErrorHandler errorHandler = ctx.errorHandler();
 
+            // 异步任务执行器（1.51+）：把名字解析等可能阻塞的操作移出 conductor 线程
             final TimeTrackingNameResolver nameResolver = new TimeTrackingNameResolver(
                 ctx.nameResolver(),
                 ctx.nanoClock(),
@@ -230,18 +251,23 @@ public final class MediaDriver implements AutoCloseable
                 asyncTaskExecutorRunner = null;
             }
 
+            // 创建三大 Agent
             final DriverConductor conductor =
                 new DriverConductor(ctx, asyncTaskExecutorInvoker, nameResolver);
             final Receiver receiver = new Receiver(ctx);
             final Sender sender = new Sender(ctx);
 
+            // 注入反向引用，使 Proxy 对象可以向各 Agent 投递命令
             ctx.receiverProxy().receiver(receiver);
             ctx.senderProxy().sender(sender);
             ctx.driverConductorProxy().driverConductor(conductor);
 
+            // 根据线程模式决定如何组装 AgentRunner
             switch (ctx.threadingMode())
             {
                 case INVOKER:
+                    // 嵌入模式：不启动后台线程，由调用方通过 sharedInvoker.invoke() 手动驱动
+                    // Sender + Receiver + Conductor 合并为一个 CompositeAgent
                     sharedInvoker = new AgentInvoker(
                         errorHandler,
                         errorCounter,
@@ -254,6 +280,7 @@ public final class MediaDriver implements AutoCloseable
                     break;
 
                 case SHARED:
+                    // 共享单线程模式：Sender + Receiver + Conductor 运行在同一后台线程，适合低延迟嵌入场景
                     sharedRunner = new AgentRunner(
                         ctx.sharedIdleStrategy(),
                         errorHandler,
@@ -267,6 +294,8 @@ public final class MediaDriver implements AutoCloseable
                     break;
 
                 case SHARED_NETWORK:
+                    // 网络共享模式：Sender + Receiver 共享一个网络线程，Conductor 有独立线程
+                    // 适合网络吞吐高但 Conductor 管理任务较重的场景
                     sharedNetworkRunner = new AgentRunner(
                         ctx.sharedNetworkIdleStrategy(),
                         errorHandler,
@@ -282,6 +311,8 @@ public final class MediaDriver implements AutoCloseable
 
                 case DEDICATED:
                 default:
+                    // 独立线程模式（默认）：Sender、Receiver、Conductor 各自独占一个线程
+                    // 最高吞吐与最低延迟，适合生产环境
                     senderRunner = new AgentRunner(ctx.senderIdleStrategy(), errorHandler, errorCounter, sender);
                     receiverRunner = new AgentRunner(ctx.receiverIdleStrategy(), errorHandler, errorCounter, receiver);
                     conductorRunner = new AgentRunner(

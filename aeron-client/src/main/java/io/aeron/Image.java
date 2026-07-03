@@ -47,6 +47,16 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
  * It is an application's responsibility to {@link #poll} the {@link Image} for new messages.
  * <p>
  * <b>Note:</b>Images are not threadsafe and should not be shared between subscribers.
+ *
+ * <p><b>【Image 核心概念】</b>
+ * <ul>
+ *   <li>Image 代表一个 Publisher 的流副本，本质上是对 Driver 中 PublicationImage 的 LogBuffer 的只读映射。</li>
+ *   <li>subscriberPosition 是 Subscriber 的消费位置计数器（与 Driver 共享内存），
+ *       Driver 通过此值计算 Receiver 窗口，向发送方发送 Status Message（SM）推进流量控制。</li>
+ *   <li>poll() 从 subscriberPosition 指向的 Term Buffer 位置读帧，跳过 Padding 帧，
+ *       每读完一批后用 setRelease 更新 subscriberPosition，通知 Driver 可以回收/发送更多数据。</li>
+ *   <li>termLengthMask = termLength - 1，用位与运算快速得到 Term 内偏移：offset = position &amp; termLengthMask。</li>
+ * </ul>
  */
 public final class Image
 {
@@ -337,6 +347,21 @@ public final class Image
      * @see FragmentAssembler
      * @see ImageFragmentAssembler
      */
+    /**
+     * 从当前消费位置轮询新消息帧（核心读取路径）。
+     *
+     * <p>读取流程：
+     * <ol>
+     *   <li>从 subscriberPosition 获取当前消费位置，计算出在 Term Buffer 内的字节偏移。</li>
+     *   <li>用 volatile 读取帧长（frameLengthVolatile）：若为 0 说明帧尚未就绪（Publisher 还未 ordered 写入），退出。</li>
+     *   <li>跳过 Padding 帧（Term 末尾填充帧，不含有效数据）。</li>
+     *   <li>调用 fragmentHandler.onFragment() 将帧数据传递给应用层。</li>
+     *   <li>finally 块中 setRelease 更新 subscriberPosition，通知 Driver 消费进度（流量控制依赖此值）。</li>
+     * </ol>
+     *
+     * <p>注意：frameLength 必须用 volatile 读，对应 Publisher 侧的 ordered 写（frameLengthOrdered），
+     * 保证帧内容在 frameLength 可见前已完整写入。
+     */
     public int poll(final FragmentHandler fragmentHandler, final int fragmentLimit)
     {
         if (isClosed)
@@ -345,9 +370,12 @@ public final class Image
         }
 
         int fragmentsRead = 0;
+        // 当前消费的流绝对位置
         final long initialPosition = subscriberPosition.get();
+        // 在当前 Term Buffer 内的字节偏移（利用掩码快速取模）
         final int initialOffset = (int)initialPosition & termLengthMask;
         int offset = initialOffset;
+        // 根据流位置选取正确的 Term Buffer（3个分区轮转）
         final UnsafeBuffer termBuffer = activeTermBuffer(initialPosition);
         final int capacity = termBuffer.capacity();
         final Header header = this.header;
@@ -357,6 +385,7 @@ public final class Image
         {
             while (fragmentsRead < fragmentLimit && offset < capacity && !isClosed)
             {
+                // volatile 读帧长：0 或负数表示帧未就绪，停止本轮 poll
                 final int frameLength = frameLengthVolatile(termBuffer, offset);
                 if (frameLength <= 0)
                 {
@@ -364,15 +393,18 @@ public final class Image
                 }
 
                 final int frameOffset = offset;
+                // 按 FRAME_ALIGNMENT 对齐跳到下一帧起始位置
                 offset += BitUtil.align(frameLength, FRAME_ALIGNMENT);
 
                 if (!isPaddingFrame(termBuffer, frameOffset))
                 {
+                    // 有效数据帧：回调应用层 handler（payload 起始 = frameOffset + HEADER_LENGTH）
                     ++fragmentsRead;
                     header.offset(frameOffset);
                     fragmentHandler.onFragment(
                         termBuffer, frameOffset + HEADER_LENGTH, frameLength - HEADER_LENGTH, header);
                 }
+                // Padding 帧直接跳过，不回调
             }
         }
         catch (final Exception ex)
@@ -384,6 +416,7 @@ public final class Image
             final long newPosition = initialPosition + (offset - initialOffset);
             if (newPosition > initialPosition && !isClosed)
             {
+                // setRelease 更新消费位置：Driver 根据此值向发送方发送 Status Message 推进窗口
                 subscriberPosition.setRelease(newPosition);
             }
         }
@@ -402,6 +435,17 @@ public final class Image
      * @return the number of fragments that have been consumed.
      * @see ControlledFragmentAssembler
      * @see ImageControlledFragmentAssembler
+     */
+    /**
+     * 受控轮询：比 poll() 多了流量控制语义，handler 可通过返回值精确控制每帧后的行为。
+     *
+     * <p>{@link io.aeron.logbuffer.ControlledFragmentHandler.Action} 语义：
+     * <ul>
+     *   <li>{@code CONTINUE}：继续处理下一帧（默认行为）。</li>
+     *   <li>{@code ABORT}：回退当前帧，本次 poll 停止，下次从该帧重新处理。</li>
+     *   <li>{@code BREAK}：接受当前帧，但本次 poll 立即停止（不处理后续帧）。</li>
+     *   <li>{@code COMMIT}：立即提交 subscriberPosition（中途刷新进度），然后继续。</li>
+     * </ul>
      */
     public int controlledPoll(final ControlledFragmentHandler handler, final int fragmentLimit)
     {
@@ -446,6 +490,7 @@ public final class Image
 
                 if (ABORT == action)
                 {
+                    // 回退：撤销本帧，下次 poll 重新处理
                     --fragmentsRead;
                     offset -= alignedLength;
                     break;
@@ -453,11 +498,13 @@ public final class Image
 
                 if (BREAK == action)
                 {
+                    // 接受本帧但停止继续轮询
                     break;
                 }
 
                 if (COMMIT == action)
                 {
+                    // 中途提交：立即更新 subscriberPosition，让 Driver 尽早推进流量控制窗口
                     initialPosition += (offset - initialOffset);
                     initialOffset = offset;
                     if (!isClosed)

@@ -20,22 +20,30 @@ import org.agrona.BitUtil;
 import static java.lang.System.getProperty;
 
 /**
- * Older flow control using preferred, should not be used.
+ * 旧版"首选接收者"流控策略（已废弃，should not be used）。
  *
- * @deprecated Use {@link TaggedMulticastFlowControl} instead
+ * <p>通过 ASF 字段的固定字节前缀（PREFERRED_ASF_BYTES）标识首选接收者，
+ * 以决定哪些接收者参与木桶流控。语义与 {@link TaggedMulticastFlowControl} 重叠，
+ * 但后者用 long 类型 groupTag 更灵活、更易配置。
+ *
+ * <p>保留原因：向后兼容旧版客户端，{@link TaggedMulticastFlowControl#matchesTag}
+ * 内部会兼容这里的 4 字节 ASF 前缀格式。
+ *
+ * @deprecated 请使用 {@link TaggedMulticastFlowControl}
  */
 @Deprecated
 public class PreferredMulticastFlowControl extends TaggedMulticastFlowControl
 {
     /**
-     * Property name used to set Application Specific Feedback (ASF) in Status Messages to identify preferred receivers.
-     * <p>
-     * Replaced by {@link Configuration#RECEIVER_GROUP_TAG_PROP_NAME}.
+     * 系统属性：用于设置 SM 中的 ASF（Application Specific Feedback），
+     * 十六进制字符串表示首选接收者标识。
+     *
+     * <p>已被 {@link Configuration#RECEIVER_GROUP_TAG_PROP_NAME} 替代。
      */
     public static final String PREFERRED_ASF_PROP_NAME = "aeron.PreferredMulticastFlowControl.asf";
 
     /**
-     * Default Application Specific Feedback (ASF) value.
+     * 默认 ASF 值（全 F，即 64 位全 1）。
      */
     public static final String PREFERRED_ASF_DEFAULT = "FFFFFFFFFFFFFFFF";
 

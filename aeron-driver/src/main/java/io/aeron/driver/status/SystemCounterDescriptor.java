@@ -70,7 +70,22 @@ import static io.aeron.AeronCounters.SYSTEM_COUNTER_ID_UNBLOCKED_COMMANDS;
 import static io.aeron.AeronCounters.SYSTEM_COUNTER_ID_UNBLOCKED_PUBLICATIONS;
 
 /**
- * System-wide counters for monitoring. These are separate from counters used for position tracking on streams.
+ * 系统级全局计数器描述符 —— 与流位置计数器（StreamCounter）不同，这些是 Driver 范围的统计指标。
+ * <p>
+ * 计数器存储在 CnC 文件的共享内存中，Driver 启动时为每个枚举值分配一个 AtomicCounter。
+ * 任意进程都可以通过 mmap 读取这些计数器，实现无侵入监控（如 AeronStat 工具）。
+ * <p>
+ * 指标分类：
+ * <ul>
+ *   <li>流量统计：BYTES_SENT, BYTES_RECEIVED, RETRANSMITTED_BYTES</li>
+ *   <li>协议消息：NAK, STATUS_MESSAGES, HEARTBEATS（收/发）</li>
+ *   <li>重传与流控：RETRANSMITS_SENT, FLOW_CONTROL_UNDER/OVER_RUNS, SENDER_FLOW_CONTROL_LIMITS</li>
+ *   <li>错误：ERRORS, INVALID_PACKETS, ERROR_FRAMES</li>
+ *   <li>性能：各线程的 MAX_CYCLE_TIME 和 CYCLE_TIME_THRESHOLD_EXCEEDED</li>
+ *   <li>资源：BYTES_CURRENTLY_MAPPED, FREE_FAILS, CLIENT_TIMEOUTS</li>
+ * </ul>
+ * <p>
+ * 所有系统计数器共享同一 typeId（{@link #SYSTEM_COUNTER_TYPE_ID}），与流级计数器通过 typeId 区分。
  */
 public enum SystemCounterDescriptor
 {
@@ -411,6 +426,11 @@ public enum SystemCounterDescriptor
      *
      * @param countersManager for managing the underlying storage.
      * @return a new counter for the enumerated descriptor.
+     */
+    /**
+     * 在 CountersManager（CnC 共享内存）中分配一个新的计数器 slot。
+     * key 区域写入 descriptor id，label 写入人类可读描述。
+     * registrationId 设为 descriptor id（系统计数器特有），ownerId 设为 NULL_VALUE（无归属客户端）。
      */
     public AtomicCounter newCounter(final CountersManager countersManager)
     {

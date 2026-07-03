@@ -29,6 +29,7 @@ import java.net.InetSocketAddress;
 
 import static io.aeron.driver.status.SystemCounterDescriptor.*;
 
+// 缓存行左填充，将热字段隔离在独立缓存行，避免伪共享（False Sharing）
 class SenderLhsPadding
 {
     byte p000, p001, p002, p003, p004, p005, p006, p007, p008, p009, p010, p011, p012, p013, p014, p015;
@@ -37,14 +38,16 @@ class SenderLhsPadding
     byte p048, p049, p050, p051, p052, p053, p054, p055, p056, p057, p058, p059, p060, p061, p062, p063;
 }
 
+// Sender 的热路径字段（高频读写），夹在左右填充之间保证独占缓存行
 class SenderHotFields extends SenderLhsPadding
 {
-    long controlPollDeadlineNs;
-    long reResolutionDeadlineNs;
-    int dutyCycleCounter;
-    int roundRobinIndex = 0;
+    long controlPollDeadlineNs;   // 下次轮询控制通道（读 Status Message）的截止时间
+    long reResolutionDeadlineNs;  // 下次重新解析 DNS 的截止时间
+    int dutyCycleCounter;         // 发送帧计数，用于决定何时轮询控制通道
+    int roundRobinIndex = 0;      // 轮询 NetworkPublication 的起始下标（公平调度）
 }
 
+// 缓存行右填充
 class SenderRhsPadding extends SenderHotFields
 {
     byte p064, p065, p066, p067, p068, p069, p070, p071, p072, p073, p074, p075, p076, p077, p078, p079;
@@ -56,6 +59,15 @@ class SenderRhsPadding extends SenderHotFields
 /**
  * Agent that iterates over {@link NetworkPublication}s for sending them to {@link Receiver}s on behalf of registered
  * subscribers.
+ *
+ * <p><b>【Sender 线程职责】</b>
+ * <ul>
+ *   <li>Sender 是 Driver 内部的独立 Agent（线程），负责将 NetworkPublication 的数据帧通过 UDP 发往订阅方。</li>
+ *   <li>doWork() 每次迭代：先处理命令队列（注册/注销 Publication），再轮询所有 NetworkPublication 发送数据，
+ *       再定期轮询控制通道读取 Subscriber 返回的 Status Message（SM，用于流量控制与 NAK 重传）。</li>
+ *   <li>发送采用 round-robin 策略，保证多个 Publication 之间的公平调度。</li>
+ *   <li>dutyCycleRatio 控制每发送多少帧后轮询一次控制通道（sendToStatusMessagePollRatio）。</li>
+ * </ul>
  */
 public final class Sender extends SenderRhsPadding implements Agent
 {
@@ -112,15 +124,37 @@ public final class Sender extends SenderRhsPadding implements Agent
     /**
      * {@inheritDoc}
      */
+    /**
+     * Sender 的主工作循环，由 AgentRunner 驱动（忙轮询或带 IdleStrategy）。
+     *
+     * <p>每次迭代执行：
+     * <ol>
+     *   <li>更新时钟缓存（避免频繁系统调用）并更新 Duty Cycle 监控。</li>
+     *   <li>排空命令队列：处理来自 DriverConductor 的 Publication 注册/注销命令。</li>
+     *   <li>doSend()：轮询所有 NetworkPublication，扫描 LogBuffer 中已就绪的帧并通过 UDP 发送。</li>
+     *   <li>满足以下任一条件时轮询控制通道（读取 Subscriber 的 Status Message）：
+     *       <ul>
+     *         <li>本轮未发送任何数据（空闲时主动检查）</li>
+     *         <li>dutyCycleCounter 达到 dutyCycleRatio（sendToStatusMessagePollRatio）</li>
+     *         <li>距上次控制轮询超过 statusMessageReadTimeoutNs/2</li>
+     *         <li>发生了短发（Short Send，说明发送缓冲区满）</li>
+     *       </ul>
+     *   </li>
+     *   <li>定期触发 DNS 重新解析（reResolution）。</li>
+     * </ol>
+     */
     public int doWork()
     {
         final long nowNs = nanoClock.nanoTime();
+        // 更新缓存时钟，供内部各逻辑使用（避免每次调用 System.nanoTime()）
         cachedNanoClock.update(nowNs);
         dutyCycleTracker.measureAndUpdate(nowNs);
 
+        // 处理命令队列：注册/注销 NetworkPublication 等操作
         final int workCount = commandQueue.drain(CommandProxy.RUN_TASK, Configuration.COMMAND_DRAIN_LIMIT);
 
         final long shortSendsBefore = shortSends.get();
+        // 核心发送：扫描所有 NetworkPublication 的 LogBuffer，发送就绪帧
         final int bytesSent = doSend(nowNs);
         int bytesReceived = 0;
 
@@ -129,6 +163,8 @@ public final class Sender extends SenderRhsPadding implements Agent
             (controlPollDeadlineNs - nowNs < 0) ||
             shortSendsBefore < shortSends.get())
         {
+            // 轮询控制通道：接收 Subscriber 发来的 Status Message（SM）和 NAK
+            // SM 携带 receiverWindowLength 用于更新 positionLimit（流量控制）
             bytesReceived = controlTransportPoller.pollTransports();
 
             dutyCycleCounter = 0;
@@ -137,6 +173,7 @@ public final class Sender extends SenderRhsPadding implements Agent
 
         if (reResolutionCheckIntervalNs > 0 && (reResolutionDeadlineNs - nowNs) < 0)
         {
+            // 定期重新解析 hostname，处理 IP 变更（动态 DNS）
             reResolutionDeadlineNs = nowNs + reResolutionCheckIntervalNs;
             controlTransportPoller.checkForReResolutions(nowNs, conductorProxy);
         }
@@ -203,12 +240,18 @@ public final class Sender extends SenderRhsPadding implements Agent
         resolutionChanges.getAndAddRelease(1);
     }
 
+    /**
+     * 以 round-robin 顺序遍历所有 NetworkPublication，调用各自的 send() 扫描并发送就绪帧。
+     * NetworkPublication.send() 内部通过 TermScanner 扫描 LogBuffer，
+     * 找到帧长非零（即 Publisher 已 ordered 写入）的帧序列，批量发送到 UDP。
+     */
     private int doSend(final long nowNs)
     {
         int bytesSent = 0;
         final NetworkPublication[] publications = this.networkPublications;
         final int length = publications.length;
 
+        // round-robin 起始下标，保证多个 Publication 之间的公平发送机会
         int startingIndex = roundRobinIndex++;
         if (startingIndex >= length)
         {
@@ -225,6 +268,7 @@ public final class Sender extends SenderRhsPadding implements Agent
             bytesSent += publications[i].send(nowNs);
         }
 
+        // 累加到系统计数器（用于监控/metrics）
         totalBytesSent.getAndAddRelease(bytesSent);
 
         return bytesSent;

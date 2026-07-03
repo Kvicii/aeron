@@ -53,8 +53,30 @@ import static org.agrona.BitUtil.*;
  * The latest state is made up of the latest snapshot followed by any leadership log which follows. It is possible
  * that a snapshot is taken midterm and therefore the latest state is the snapshot plus the log of messages which
  * got appended to the log after the snapshot was taken.
- * <p>
- * Record layout as follows:
+ *
+ * <p><b>【RecordingLog - Raft 日志元数据索引（recording.log）】</b>
+ * <p>RecordingLog 是 Aeron Cluster 中连接 Raft 协议层和 Archive 存储层的关键文件。
+ * 它记录了每个 Leadership Term 对应的 Archive Recording ID，以及快照的位置，
+ * 使得集群重启时能够找到正确的日志起点并恢复状态。
+ *
+ * <p><b>文件路径</b>：{@code <clusterDir>/recording.log}
+ *
+ * <p><b>恢复流程</b>：
+ * <pre>
+ *   1. 读取 RecordingLog 找到最新快照 Entry（type=SNAPSHOT）
+ *   2. 从 Archive 回放快照 Recording → 恢复服务状态
+ *   3. 找到快照之后的日志 Entry（type=TERM）
+ *   4. 从对应 Archive Recording 回放日志 → 重放快照后的消息
+ *   5. 恢复完成，进入选举
+ * </pre>
+ *
+ * <p><b>Entry 类型：</b>
+ * <ul>
+ *   <li>ENTRY_TYPE_TERM（0）：一个 Leadership Term 的日志，对应一个 Archive Recording</li>
+ *   <li>ENTRY_TYPE_SNAPSHOT（1）：某个 Term 内某位置的状态快照，含 serviceId</li>
+ * </ul>
+ *
+ * <p>Record layout as follows:
  * <pre>
  *   0                   1                   2                   3
  *   0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1

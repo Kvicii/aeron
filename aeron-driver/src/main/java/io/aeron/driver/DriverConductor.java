@@ -167,10 +167,24 @@ import static org.agrona.collections.ArrayListUtil.fastUnorderedRemove;
 
 /**
  * Driver Conductor that takes commands from publishers and subscribers, and orchestrates the media driver.
+ *
+ * <p>DriverConductor 是 MediaDriver 的"大脑"，运行在 conductor 线程上，负责：
+ * <ul>
+ *   <li>接收并处理客户端命令（addPublication / addSubscription / removeXxx 等）</li>
+ *   <li>创建和管理 NetworkPublication、IpcPublication、PublicationImage 的生命周期</li>
+ *   <li>维护 SendChannelEndpoint / ReceiveChannelEndpoint 的引用计数</li>
+ *   <li>通过 ClientProxy 向客户端回调事件（onPublicationReady / onAvailableImage 等）</li>
+ *   <li>定时检查客户端存活、解除阻塞命令、推进 publisherLimit 流量控制</li>
+ * </ul>
+ *
+ * <p>与 Sender/Receiver 的交互通过无锁的 Proxy 命令队列（SenderProxy / ReceiverProxy）完成，
+ * 避免跨线程直接调用。
  */
 public final class DriverConductor implements Agent
 {
+    // 每 1ms 更新一次缓存时钟，避免频繁调用系统调用
     private static final long CLOCK_UPDATE_INTERNAL_NS = TimeUnit.MILLISECONDS.toNanos(1);
+    // 这些参数不允许出现在 MDC destination URI 中（它们属于 publication 级别，不是 destination 级别）
     private static final String[] INVALID_DESTINATION_KEYS = {
         MTU_LENGTH_PARAM_NAME,
         RECEIVER_WINDOW_LENGTH_PARAM_NAME,
@@ -181,50 +195,62 @@ public final class DriverConductor implements Agent
 
     static final long EXECUTOR_SHUTDOWN_TIMEOUT_SECONDS = 1;
 
+    // 随机初始化 sessionId，避免与其他 Driver 冲突
     private int nextSessionId = BitUtil.generateRandomisedId();
-    private final long timerIntervalNs;
-    private final long clientLivenessTimeoutNs;
-    private long timeOfLastToDriverPositionChangeNs;
-    private long lastCommandConsumerPosition;
-    private long timerCheckDeadlineNs;
-    private long clockUpdateDeadlineNs;
+    private final long timerIntervalNs;           // 定时器检查周期（默认 1s）
+    private final long clientLivenessTimeoutNs;   // 客户端心跳超时（默认 10s）
+    private long timeOfLastToDriverPositionChangeNs;  // 上次命令消费位置变化时间，用于检测阻塞
+    private long lastCommandConsumerPosition;         // 上次记录的命令消费位置
+    private long timerCheckDeadlineNs;               // 下次定时检查的截止时间
+    private long clockUpdateDeadlineNs;              // 下次更新缓存时钟的截止时间
 
     private final Context ctx;
     private final LogFactory logFactory;
-    private final ReceiverProxy receiverProxy;
-    private final SenderProxy senderProxy;
-    private final AsyncExecutorProxy asyncExecutorProxy;
-    private final ClientProxy clientProxy;
-    private final RingBuffer toDriverCommands;
-    private final ClientCommandAdapter clientCommandAdapter;
-    private final NameResolver nameResolver;
-    private final ManyToOneConcurrentLinkedQueue<Runnable> driverCmdQueue;
+    private final ReceiverProxy receiverProxy;    // 向 Receiver 投递命令的无锁代理
+    private final SenderProxy senderProxy;        // 向 Sender 投递命令的无锁代理
+    private final AsyncExecutorProxy asyncExecutorProxy;  // 向异步任务执行器投递命令的代理（1.51+）
+    private final ClientProxy clientProxy;        // 向客户端回写事件（广播 RingBuffer）
+    private final RingBuffer toDriverCommands;    // 客户端→Driver 的命令 RingBuffer（多对一）
+    private final ClientCommandAdapter clientCommandAdapter;  // 解析并分发客户端命令
+    private final NameResolver nameResolver;      // 名字解析器（经 TimeTrackingNameResolver 包装，1.51 起构造时注入）
+    private final ManyToOneConcurrentLinkedQueue<Runnable> driverCmdQueue;  // 内部异步命令队列（DNS 解析结果回调）
+    // canonicalForm → SendChannelEndpoint，相同地址复用同一 Endpoint
     private final Object2ObjectHashMap<String, SendChannelEndpoint> sendChannelEndpointByChannelMap =
         new Object2ObjectHashMap<>();
+    // canonicalForm → ReceiveChannelEndpoint，相同地址复用同一 Endpoint
     private final Object2ObjectHashMap<String, ReceiveChannelEndpoint> receiveChannelEndpointByChannelMap =
         new Object2ObjectHashMap<>();
+    // 当前所有活跃的网络 Publication（Sender 从这里获取待发送数据）
     private final ArrayList<NetworkPublication> networkPublications = new ArrayList<>();
+    // 当前所有活跃的 IPC Publication（进程内零拷贝）
     private final ArrayList<IpcPublication> ipcPublications = new ArrayList<>();
+    // 当前所有接收中的 Publication Image（每个 sessionId 一个 Image）
     private final ArrayList<PublicationImage> publicationImages = new ArrayList<>();
+    // 客户端与 Publication 的关联（引用计数，close 时递减）
     private final ArrayList<PublicationLink> publicationLinks = new ArrayList<>();
+    // 客户端与 Subscription 的关联
     private final ArrayList<SubscriptionLink> subscriptionLinks = new ArrayList<>();
     private final ArrayList<CounterLink> counterLinks = new ArrayList<>();
+    // 所有已注册的 Aeron 客户端（心跳超时检测）
     private final ArrayList<AeronClient> clients = new ArrayList<>();
+    // 已到达生命终点、等待释放资源的对象队列
     private final ArrayDeque<DriverManagedResource> endOfLifeResources = new ArrayDeque<>();
+    // 当前活跃的 (sessionId, streamId, channel) 三元组集合，用于检测 sessionId 冲突
     private final ObjectHashSet<SessionKey> activeSessionSet = new ObjectHashSet<>();
-    private final EpochClock epochClock;
-    private final NanoClock nanoClock;
-    private final CachedEpochClock cachedEpochClock;
-    private final CachedNanoClock cachedNanoClock;
+    private final EpochClock epochClock;          // 真实墙钟（毫秒）
+    private final NanoClock nanoClock;            // 真实纳秒时钟
+    private final CachedEpochClock cachedEpochClock;  // 缓存的墙钟，减少系统调用
+    private final CachedNanoClock cachedNanoClock;    // 缓存的纳秒时钟，减少系统调用
     private final CountersManager countersManager;
     private final NetworkPublicationThreadLocals networkPublicationThreadLocals = new NetworkPublicationThreadLocals();
-    private final MutableDirectBuffer tempBuffer;
+    private final MutableDirectBuffer tempBuffer;  // 临时缓冲区，用于构造 Counter label
     private final DataHeaderFlyweight defaultDataHeader = new DataHeaderFlyweight(createDefaultHeader(0, 0, 0));
     private final AtomicCounter errorCounter;
     private final AtomicCounter imagesRejected;
     private final DutyCycleTracker dutyCycleTracker;
+    // 异步任务执行器的 invoker 句柄（1.51 起取代线程池方案；独立线程模式下为 null）
     private final AgentInvoker asyncTaskExecutorInvoker;
-    private boolean asyncClientCommandInFlight;
+    private boolean asyncClientCommandInFlight;     // 是否有客户端异步命令正在执行（防止并发）
 
     DriverConductor(
         final MediaDriver.Context ctx, final AgentInvoker asyncTaskExecutorInvoker, final NameResolver nameResolver)
@@ -314,18 +340,26 @@ public final class DriverConductor implements Agent
      */
     public int doWork()
     {
+        // Conductor 每次 duty cycle 的核心调度逻辑，按优先级顺序执行以下步骤：
         final long nowNs = nanoClock.nanoTime();
-        trackTime(nowNs);
+        trackTime(nowNs);  // 更新缓存时钟（每 1ms 一次）
 
         int workCount = 0;
+        // 步骤1：定时任务 - 心跳检测、客户端存活、阻塞命令检测（每 timerIntervalNs 执行一次）
         workCount += processTimers(nowNs);
+        // 步骤2：处理客户端命令 - 从 toDriverCommands RingBuffer 读取并分发
+        //        当有异步 DNS 解析命令在途时跳过，防止命令乱序
         if (!asyncClientCommandInFlight)
         {
             workCount += clientCommandAdapter.receive();
         }
+        // 步骤3：消费内部命令队列 - 执行 DNS 解析完成后的回调 Runnable
         workCount += drainCommandQueue();
+        // 步骤4：推进流量控制 - 更新 PublicationImage.trackRebuild + Publication.publisherLimit
         workCount += trackStreamPositions(workCount, nowNs);
+        // 步骤5：释放到期资源 - 从 endOfLifeResources 队列中批量 free（限流 resourceFreeLimit 个）
         workCount += freeEndOfLifeResources(ctx.resourceFreeLimit());
+        // 步骤6：invoker 模式下驱动异步任务执行器（DNS 名字解析等慢操作，1.51 起移出 conductor 主循环）
         if (null != asyncTaskExecutorInvoker)
         {
             asyncTaskExecutorInvoker.invoke();
@@ -341,6 +375,19 @@ public final class DriverConductor implements Agent
             asyncExecutorProxy.isApplyingBackpressure();
     }
 
+    /**
+     * 当 Receiver 首次收到某个流的 SETUP 帧后，由 ReceiverProxy 异步投递到 Conductor 线程执行。
+     * Conductor 在此创建 PublicationImage（接收端的 LogBuffer 镜像）并通知客户端 onAvailableImage。
+     *
+     * <p>关键步骤：
+     * <ol>
+     *   <li>校验 MTU 和初始窗口大小</li>
+     *   <li>查找匹配的 SubscriptionLink，为每个订阅分配 SubscriberPosition counter</li>
+     *   <li>分配 RawLog（mmap 文件），创建 CongestionControl 实例</li>
+     *   <li>构建 PublicationImage，加入 publicationImages 列表并通知 Receiver</li>
+     *   <li>通过 ClientProxy.onAvailableImage 回调通知所有匹配的客户端</li>
+     * </ol>
+     */
     @SuppressWarnings("MethodLength")
     void onCreatePublicationImage(
         final int sessionId,
@@ -620,6 +667,22 @@ public final class DriverConductor implements Agent
         return null;
     }
 
+    /**
+     * 处理客户端 addPublication(channel, streamId) 命令（网络 UDP 类型）。
+     *
+     * <p>因为 channel 中的 endpoint 主机名可能需要 DNS 解析，所以此方法异步执行：
+     * 先在 asyncTaskExecutor 线程中解析 DNS，完成后回调到 Conductor 线程创建 Publication。
+     *
+     * <p>关键路径：
+     * <ol>
+     *   <li>DNS 异步解析 channel 字符串为 UdpChannel</li>
+     *   <li>查找或创建 SendChannelEndpoint（相同地址复用）</li>
+     *   <li>对于非 Exclusive Publication，查找可复用的现有 Publication</li>
+     *   <li>无法复用则调用 newNetworkPublication() 创建新 Publication</li>
+     *   <li>创建 PublicationLink 关联客户端，并通过 clientProxy 回调 onPublicationReady</li>
+     *   <li>链接已有的 Spy Subscription</li>
+     * </ol>
+     */
     void onAddNetworkPublication(
         final String channel,
         final int streamId,
@@ -641,6 +704,7 @@ public final class DriverConductor implements Agent
                 validateControlForPublication(udpChannel);
                 validateResponseSubscription(params);
 
+                // 相同 canonicalForm 的 channel 复用同一个 SendChannelEndpoint（引用计数管理）
                 final SendChannelEndpoint channelEndpoint =
                     getOrCreateSendChannelEndpoint(params, udpChannel, correlationId);
 
@@ -1205,6 +1269,17 @@ public final class DriverConductor implements Agent
         }
     }
 
+    /**
+     * 处理 Spy 订阅请求 —— 在发送端本地直接读取 NetworkPublication 的 LogBuffer。
+     * <p>
+     * 流程：
+     * 1. 异步解析 "aeron-spy:aeron:udp?endpoint=..." 中的 UDP channel
+     * 2. 创建 SpySubscriptionLink 并加入全局订阅列表
+     * 3. 遍历所有已有的 NetworkPublication，找到匹配项后调用 linkSpy() 建立连接
+     * 4. 通知客户端 onAvailableImage，channel 报告为 IPC_CHANNEL（因为是本地 mmap 读取）
+     * <p>
+     * 注意：Spy 不分配 ChannelEndpoint（NO_ID_ALLOCATED），因为它不需要网络端点。
+     */
     void onAddSpySubscription(final String channel, final int streamId, final long registrationId, final long clientId)
     {
         executeAsyncClientTask(
@@ -1219,8 +1294,10 @@ public final class DriverConductor implements Agent
                     registrationId, udpChannel, streamId, getOrAddClient(clientId), params);
 
                 subscriptionLinks.add(subscriptionLink);
+                // Spy 无网络端点，ChannelEndpointStatus 为 NO_ID_ALLOCATED
                 clientProxy.onSubscriptionReady(registrationId, ChannelEndpointStatus.NO_ID_ALLOCATED);
 
+                // 查找所有匹配的已有 NetworkPublication，建立 Spy 连接
                 for (int i = 0, size = networkPublications.size(); i < size; i++)
                 {
                     final NetworkPublication publication = networkPublications.get(i);
@@ -1233,7 +1310,7 @@ public final class DriverConductor implements Agent
                             registrationId,
                             linkSpy(publication, subscriptionLink).id(),
                             publication.rawLog().fileName(),
-                            IPC_CHANNEL);
+                            IPC_CHANNEL);  // Spy 本地读取，channel 报告为 IPC
                     }
                 }
             });
@@ -1676,8 +1753,16 @@ public final class DriverConductor implements Agent
     private void heartbeatAndCheckTimers(final long nowNs)
     {
         final long nowMs = cachedEpochClock.time();
+        // 更新 CnC 文件中的 Conductor 心跳时间戳，供客户端检测 Driver 是否存活
         toDriverCommands.consumerHeartbeatTime(nowMs);
 
+        // 检查所有受管资源：
+        // - AeronClient：超过 clientLivenessTimeoutNs 未收到心跳则标记超时
+        // - PublicationLink / SubscriptionLink：客户端关闭后触发引用计数递减
+        // - NetworkPublication：DRAINING → LINGER → DONE 状态流转
+        // - PublicationImage：超时后从 ACTIVE 变为 LINGER 再清理
+        // - IpcPublication：同 NetworkPublication
+        // - CounterLink：客户端关闭时释放 counter
         checkManagedResources(clients, nowNs, nowMs);
         checkManagedResources(publicationLinks, nowNs, nowMs);
         checkManagedResources(networkPublications, nowNs, nowMs);
@@ -1689,6 +1774,8 @@ public final class DriverConductor implements Agent
 
     private void checkForBlockedToDriverCommands(final long nowNs)
     {
+        // 检测 toDriverCommands RingBuffer 是否有生产者卡死（写入了一半就崩溃）
+        // 如果消费位置长时间不变且生产者位置超前，则主动 unblock 跳过损坏消息
         final long consumerPosition = toDriverCommands.consumerPosition();
 
         if (consumerPosition == lastCommandConsumerPosition && toDriverCommands.producerPosition() > consumerPosition)
@@ -2495,8 +2582,20 @@ public final class DriverConductor implements Agent
         return position;
     }
 
+    /**
+     * 将 Spy 订阅连接到 NetworkPublication。
+     * <p>
+     * 与 linkIpcSubscription() 的关键区别：
+     * - joinPosition 取 consumerPosition()（当前最慢消费者位置），而非 joinPosition()
+     *   这是因为 Spy 加入时，Publication 可能已经运行了一段时间，从当前消费位置开始更安全
+     * - streamId/sessionId 取自 publication（而非 subscription），确保与被监听流一致
+     * <p>
+     * 共同点：都会分配一个 SubscriberPos 计数器来跟踪 Spy 的消费位置，
+     * 并将 Spy 作为 subscriber 加入 publication 的订阅者列表。
+     */
     private Position linkSpy(final NetworkPublication publication, final SubscriptionLink subscription)
     {
+        // Spy 从当前最慢消费者位置开始读取，而非 publication 的 joinPosition
         final long joinPosition = publication.consumerPosition();
         final long registrationId = subscription.registrationId();
         final long clientId = subscription.aeronClient().clientId();
@@ -2504,13 +2603,16 @@ public final class DriverConductor implements Agent
         final int sessionId = publication.sessionId();
         final String channel = subscription.channel();
 
+        // 在共享内存中分配一个 sub-pos 计数器，跟踪此 Spy 的消费进度
         final Position position = SubscriberPos.allocate(
             tempBuffer, countersManager, clientId, registrationId, sessionId, streamId, channel, joinPosition);
 
+        // 设置引用 ID 关联到源 publication，方便外部工具追踪
         countersManager.setCounterReferenceId(position.id(), publication.registrationId());
 
         position.setRelease(joinPosition);
         subscription.link(publication, position);
+        // 将 Spy 作为普通 subscriber 加入 publication，参与流控计算
         publication.addSubscriber(subscription, position, cachedNanoClock.nanoTime());
 
         return position;
@@ -2849,6 +2951,12 @@ public final class DriverConductor implements Agent
         return workCount;
     }
 
+    /**
+     * 当新的 NetworkPublication 创建时，扫描所有已有的 Spy 订阅，
+     * 将匹配且尚未连接的 Spy 链接到此 publication。
+     * 这是 onAddSpySubscription() 的反向操作 —— 那个是新 Spy 找已有 Publication，
+     * 这个是新 Publication 找已有 Spy。两者共同确保无论谁先创建都能正确连接。
+     */
     private void linkSpies(final ArrayList<SubscriptionLink> links, final NetworkPublication publication)
     {
         for (int i = 0, size = links.size(); i < size; i++)
@@ -2884,10 +2992,13 @@ public final class DriverConductor implements Agent
     {
         int workCount = 0;
 
+        // 每隔 timerIntervalNs（默认 1s）执行一次定时检查
         if (timerCheckDeadlineNs - nowNs < 0)
         {
             timerCheckDeadlineNs = nowNs + timerIntervalNs;
+            // 发送 Conductor 心跳到 CnC 文件，检测所有受管资源是否超时
             heartbeatAndCheckTimers(nowNs);
+            // 检测 toDriverCommands RingBuffer 是否被阻塞（发布者卡死）
             checkForBlockedToDriverCommands(nowNs);
             workCount = 1;
         }
@@ -2918,18 +3029,25 @@ public final class DriverConductor implements Agent
     {
         int workCount = existingWorkCount;
 
+        // 遍历所有 PublicationImage，追踪重建进度：
+        // - 检查丢包、发送 NAK 请求重传
+        // - 更新 hwmPosition（高水位）推进窗口
         final ArrayList<PublicationImage> publicationImages = this.publicationImages;
         for (int i = 0, size = publicationImages.size(); i < size; i++)
         {
             workCount += publicationImages.get(i).trackRebuild(nowNs);
         }
 
+        // 遍历所有 NetworkPublication，更新发布者位置和限流窗口：
+        // - publisherPos = producerPosition（最新写入位置）
+        // - publisherLimit = min(senderPos, spyPos) + termWindowLength（流量控制上限）
         final ArrayList<NetworkPublication> networkPublications = this.networkPublications;
         for (int i = 0, size = networkPublications.size(); i < size; i++)
         {
             workCount += networkPublications.get(i).updatePublisherPositionAndLimit();
         }
 
+        // 同上，但针对 IPC Publication（进程内共享内存传输）
         final ArrayList<IpcPublication> ipcPublications = this.ipcPublications;
         for (int i = 0, size = ipcPublications.size(); i < size; i++)
         {
@@ -2941,6 +3059,8 @@ public final class DriverConductor implements Agent
 
     private int drainCommandQueue()
     {
+        // 消费内部命令队列，每次最多执行 COMMAND_DRAIN_LIMIT 个命令
+        // 这些命令来自异步 DNS 解析线程，完成后回调到 Conductor 线程安全执行
         int workCount = 0;
         for (int i = 0; i < Configuration.COMMAND_DRAIN_LIMIT; i++)
         {

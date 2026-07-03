@@ -66,6 +66,40 @@ import static java.lang.Math.min;
 
 /**
  * Election process to determine a new cluster leader and catch up followers.
+ *
+ * <p><b>【Election 选举流程 - Raft 变体实现】</b>
+ * <p>Aeron Cluster 的选举流程基于 Raft 思想，但做了以下关键优化：
+ * <ul>
+ *   <li><b>Canvass 阶段</b>：先广播自己的日志位置（logPosition/logLeadershipTermId），
+ *       收集集群成员状态，避免无效的投票请求（对比 Raft 直接发 RequestVote）。</li>
+ *   <li><b>AppendPosition 追踪</b>：Leader 通过跟踪每个 Follower 的 appendPosition
+ *       确定 quorumPosition（提交位置），无需单独的心跳 + AppendEntries 确认机制。</li>
+ *   <li><b>日志复制借助 Aeron Archive</b>：Follower 落后时通过 RecordingReplication 拉取
+ *       Archive 录制的日志，无需 Leader 主动推送（利用 Aeron Archive 的 Replay 能力）。</li>
+ *   <li><b>Live Log 合并</b>：Follower 追上后通过 ReplayMerge 无缝切换到实时日志流，
+ *       无须停顿和重新连接。</li>
+ * </ul>
+ *
+ * <p><b>完整状态机（18个状态）：</b>
+ * <pre>
+ *   ┌──────────────────────────────────────────────────────────────────┐
+ *   │  INIT → CANVASS → NOMINATE → CANDIDATE_BALLOT                   │
+ *   │                                    │ 赢得多数票                   │
+ *   │         FOLLOWER_BALLOT ────────────┤ 投票给别人                  │
+ *   │                                    ▼                             │
+ *   │              LEADER_LOG_REPLICATION (等待Follower复制日志)        │
+ *   │                    ↓                                             │
+ *   │              LEADER_REPLAY (回放本地日志)                         │
+ *   │                    ↓                                             │
+ *   │              LEADER_INIT → LEADER_READY → CLOSED                │
+ *   │                                                                  │
+ *   │  (Follower路径)                                                   │
+ *   │  FOLLOWER_LOG_REPLICATION → FOLLOWER_REPLAY                     │
+ *   │    → FOLLOWER_CATCHUP_INIT → FOLLOWER_CATCHUP_AWAIT             │
+ *   │    → FOLLOWER_CATCHUP → FOLLOWER_LOG_INIT                       │
+ *   │    → FOLLOWER_LOG_AWAIT → FOLLOWER_READY → CLOSED               │
+ *   └──────────────────────────────────────────────────────────────────┘
+ * </pre>
  */
 class Election
 {
@@ -78,26 +112,26 @@ class Election
     private final long initialLogLeadershipTermId;
     private final long initialTimeOfLastUpdateNs;
     private final long initialTermBaseLogPosition;
-    private final boolean isNodeStartup;
-    private long timeOfLastStateChangeNs;
+    private final boolean isNodeStartup;    // 是否为节点首次启动（影响 canvass 超时时长）
+    private long timeOfLastStateChangeNs;   // 上次状态切换时间（用于超时判断）
     private long timeOfLastUpdateNs;
     private long timeOfLastCommitPositionUpdateNs;
-    private long nominationDeadlineNs;
-    private long logPosition;
-    private long appendPosition;
-    private long notifiedCommitPosition;
-    private long catchupJoinPosition = NULL_POSITION;
-    private long replicationLeadershipTermId = NULL_VALUE;
-    private long replicationStopPosition = NULL_POSITION;
+    private long nominationDeadlineNs;      // 提名截止时间（随机延迟，避免选票分裂）
+    private long logPosition;               // 本节点已提交的日志位置
+    private long appendPosition;            // 本节点已追加（写入）的日志位置（可能未提交）
+    private long notifiedCommitPosition;    // 来自 Leader 的最新通知提交位置
+    private long catchupJoinPosition = NULL_POSITION;  // Follower 追赶追上后加入实时日志的位置
+    private long replicationLeadershipTermId = NULL_VALUE; // 日志复制目标任期
+    private long replicationStopPosition = NULL_POSITION;  // 日志复制停止位置
     private long replicationDeadlineNs;
     private long replicationTermBaseLogPosition;
-    private long leaderRecordingId = NULL_VALUE;
-    private long leadershipTermId;
-    private long logLeadershipTermId;
-    private long candidateTermId;
+    private long leaderRecordingId = NULL_VALUE; // Leader 日志的 Archive recordingId（用于复制）
+    private long leadershipTermId;               // 已确认的 Leader 任期
+    private long logLeadershipTermId;            // 本节点日志的最后一个任期（用于比较日志新旧）
+    private long candidateTermId;                // 候选人任期（本节点看到的最大任期）
     private long lastPublishedCommitPosition;
     private long lastPublishedAppendPosition;
-    private int logSessionId = NULL_SESSION_ID;
+    private int logSessionId = NULL_SESSION_ID;  // Leader 日志 Publication 的 sessionId（Follower 订阅用）
     private int gracefulClosedLeaderId;
     private boolean isFirstInit = true;
     private boolean isLeaderStartup;
@@ -179,6 +213,20 @@ class Election
         return thisMember.id();
     }
 
+    /**
+     * 选举状态机驱动方法，由 ConsensusModuleAgent.doWork() 每轮调用。
+     *
+     * <p>根据当前状态分发到对应的处理方法：
+     * <ul>
+     *   <li>INIT：整理本地状态，决定进入 CANVASS 还是直接成为 Leader（单节点集群）</li>
+     *   <li>CANVASS：广播自身日志位置，收集其他节点状态，评估是否有资格提名</li>
+     *   <li>NOMINATE：发送 RequestVote 请求，进入 CANDIDATE_BALLOT 等待投票结果</li>
+     *   <li>CANDIDATE_BALLOT：统计选票，获得多数票后进入 LEADER_LOG_REPLICATION</li>
+     *   <li>FOLLOWER_BALLOT：已投票给某候选人，等待 NewLeadershipTerm 消息</li>
+     *   <li>LEADER_*：Leader 路径：日志同步 → 回放 → 初始化 → 就绪</li>
+     *   <li>FOLLOWER_*：Follower 路径：日志复制 → 追赶 → 加入实时日志 → 就绪</li>
+     * </ul>
+     */
     int doWork(final long nowNs)
     {
         int workCount = 0;
@@ -190,18 +238,22 @@ class Election
                 break;
 
             case CANVASS:
+                // 广播 CanvassPosition，收集集群状态，评估是否可以提名
                 workCount += canvass(nowNs);
                 break;
 
             case NOMINATE:
+                // 等待提名延迟到期后发送 RequestVote
                 workCount += nominate(nowNs);
                 break;
 
             case CANDIDATE_BALLOT:
+                // 等待并统计投票结果
                 workCount += candidateBallot(nowNs);
                 break;
 
             case FOLLOWER_BALLOT:
+                // 已投票，等待 NewLeadershipTerm 确认新 Leader
                 workCount += followerBallot(nowNs);
                 break;
 
@@ -337,6 +389,19 @@ class Election
         }
     }
 
+    /**
+     * 处理来自候选人的投票请求（对应 Raft RequestVote RPC）。
+     *
+     * <p>投票规则（Raft §5.2 / §5.4）：
+     * <ol>
+     *   <li>若候选人 termId ≤ 当前 candidateTermId，拒绝投票（防止过期选举）</li>
+     *   <li>若本节点日志比候选人更新（compareLog > 0），拒绝投票（日志完整性保证）</li>
+     *   <li>否则，投赞成票，转 FOLLOWER_BALLOT 等待 NewLeadershipTerm</li>
+     * </ol>
+     *
+     * <p>compareLog 比较规则：先比较 logLeadershipTermId（任期大的更新），
+     * 相同任期再比较 logPosition（位置大的更新）。
+     */
     void onRequestVote(
         final long logLeadershipTermId,
         final long logPosition,
@@ -356,10 +421,12 @@ class Election
 
         if (candidateTermId <= this.candidateTermId)
         {
+            // 任期过旧，拒绝投票
             placeVote(candidateTermId, candidateId, false);
         }
         else if (compareLog(this.logLeadershipTermId, appendPosition, logLeadershipTermId, logPosition) > 0)
         {
+            // 本节点日志比候选人更完整，拒绝投票（Raft 日志匹配原则）
             this.candidateTermId = ctx.nodeStateFile().proposeMaxCandidateTermId(
                 candidateTermId, logPosition, ctx.epochClock().time());
 

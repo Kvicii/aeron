@@ -26,22 +26,30 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
 import static org.agrona.concurrent.status.CountersReader.MAX_LABEL_LENGTH;
 
 /**
- * Allocates counters on a stream of messages.
+ * 流级位置计数器的分配工具 —— 为每个 Publication/Image/Subscriber 分配独立的位置跟踪计数器。
  * <p>
- * Positions tracked in bytes include:
- * <ul>
- * <li>{@link PublisherPos}: Highest position on a {@link io.aeron.Publication} reached for offers and claims as an
- *     approximation which is sampled once per second.</li>
- * <li>{@link PublisherLimit}: Limit for flow controlling a {@link io.aeron.Publication} offers and claims.</li>
- * <li>{@link SenderPos}: Highest position on a {@link io.aeron.Publication} stream sent to the media.</li>
- * <li>{@link SenderLimit}: Limit for flow controlling a {@link io.aeron.driver.Sender} of a stream.</li>
- * <li>{@link ReceiverHwm}: Highest position observed by the {@link io.aeron.driver.Receiver} when rebuilding an
- *     {@link io.aeron.Image} of a stream.</li>
- * <li>{@link ReceiverPos}: Highest contiguous position rebuilt by the {@link io.aeron.driver.Receiver} on an
- *     {@link io.aeron.Image} of a stream.</li>
- * <li>{@link SubscriberPos}: Consumption position on an {@link io.aeron.Image} of a stream by an individual
- *     Subscriber.</li>
- * </ul>
+ * 与 SystemCounterDescriptor（全局统计指标）不同，StreamCounter 跟踪的是具体数据流上各阶段的字节位置，
+ * 用于实现流控、丢包检测和消费进度监控。
+ * <p>
+ * 发送端计数器链（数据从左到右流动）：
+ * <pre>
+ *   Publisher → [pub-pos] → [pub-lmt] → [snd-pos] → [snd-lmt] → Network
+ *   pub-pos:  Publisher 已写入 LogBuffer 的最高位置（每秒采样一次的近似值）
+ *   pub-lmt:  Publisher 的流控上限（超过此位置 offer 将返回 BACK_PRESSURED）
+ *   snd-pos:  Sender 已通过网络发送的最高位置
+ *   snd-lmt:  Sender 的流控上限（由 Receiver 的 STATUS_MESSAGE 反馈决定）
+ * </pre>
+ * <p>
+ * 接收端计数器链：
+ * <pre>
+ *   Network → [rcv-hwm] → [rcv-pos] → [sub-pos] → Application
+ *   rcv-hwm:  Receiver 收到的最高位置（可能有间隙，即乱序到达）
+ *   rcv-pos:  Receiver 重建的连续最高位置（无间隙，可安全消费）
+ *   sub-pos:  单个 Subscriber 的实际消费位置
+ * </pre>
+ * <p>
+ * 每个计数器的 key metadata 包含 registrationId + sessionId + streamId + channel，
+ * 这样 AeronStat 等外部工具可以精确识别每个计数器属于哪个流。
  */
 public final class StreamCounter
 {
@@ -75,7 +83,13 @@ public final class StreamCounter
     }
 
     /**
-     * Allocate a counter id for tracking a position on a stream of messages.
+     * 在 CnC 共享内存中分配一个流级位置计数器。
+     * <p>
+     * 分配过程分两步：
+     * 1. 构造 key metadata（registrationId + sessionId + streamId + channel）用于标识归属
+     * 2. 构造 label（如 "sub-pos: 42 7 1 aeron:udp?endpoint=... @1024"）用于人类可读展示
+     * <p>
+     * label 格式: "{name}: {registrationId} {sessionId} {streamId} {channel} [@joinPosition]"
      *
      * @param tempBuffer      to be used for labels and key.
      * @param name            of the counter for the label.
@@ -101,6 +115,7 @@ public final class StreamCounter
         final String channel,
         final long joinPosition)
     {
+        // 步骤1: 构造 key metadata —— 外部工具用于识别此计数器属于哪个流
         tempBuffer.putLong(REGISTRATION_ID_OFFSET, registrationId);
         tempBuffer.putInt(SESSION_ID_OFFSET, sessionId);
         tempBuffer.putInt(STREAM_ID_OFFSET, streamId);
@@ -110,6 +125,7 @@ public final class StreamCounter
         tempBuffer.putInt(CHANNEL_OFFSET, channelLength);
         final int keyLength = CHANNEL_OFFSET + SIZE_OF_INT + channelLength;
 
+        // 步骤2: 构造人类可读 label，格式如 "sub-pos: 42 7 1 aeron:udp?endpoint=localhost:40123 @1024"
         final int labelOffset = BitUtil.align(keyLength, SIZE_OF_INT);
         int labelLength = 0;
         labelLength += tempBuffer.putStringWithoutLengthAscii(labelOffset + labelLength, name);
@@ -123,12 +139,14 @@ public final class StreamCounter
         labelLength += tempBuffer.putStringWithoutLengthAscii(
             labelOffset + labelLength, channel, 0, MAX_LABEL_LENGTH - labelLength);
 
+        // sub-pos 计数器追加 joinPosition，方便诊断订阅者从哪个位置开始消费
         if (NULL_VALUE != joinPosition && labelLength < (MAX_LABEL_LENGTH - 20))
         {
             labelLength += tempBuffer.putStringWithoutLengthAscii(labelOffset + labelLength, " @");
             labelLength += tempBuffer.putLongAscii(labelOffset + labelLength, joinPosition);
         }
 
+        // 在 CountersManager 中分配 slot（key + label 写入 metadata buffer，值写入 values buffer）
         final int counterId = countersManager.allocate(
             typeId, tempBuffer, 0, keyLength, tempBuffer, labelOffset, labelLength);
 

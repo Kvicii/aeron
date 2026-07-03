@@ -477,96 +477,137 @@ public final class Configuration
     public static final String SPIES_SIMULATE_CONNECTION_PROP_NAME = "aeron.spies.simulate.connection";
 
     /**
-     * Default idle strategy for agents.
+     * Agent 的默认空闲策略。
+     * <p>
+     * Aeron 提供 7 种空闲策略, 按 CPU 占用从高到低排列:
+     * <pre>
+     * +----------------------------+----------+----------+-------------------------------------------+
+     * | Strategy                   | Latency  | CPU      | Use Case                                  |
+     * +----------------------------+----------+----------+-------------------------------------------+
+     * | BusySpinIdleStrategy       | lowest   | 100%     | ultra-low latency, dedicated CPU core     |
+     * | NoOpIdleStrategy           | very low | 100%     | similar to BusySpin, idle() is no-op      |
+     * | YieldingIdleStrategy       | low      | high     | low latency, allows peer threads some time|
+     * | BackoffIdleStrategy        | adaptive | adaptive | default: spin-yield-park 3-phase backoff  |
+     * | SleepingIdleStrategy       | medium   | low      | relaxed latency, saves CPU                |
+     * | SleepingMillisIdleStrategy | high     | very low | background tasks, monitoring, non-critical|
+     * | ControllableIdleStrategy   | variable | variable | runtime switch via shared Counter         |
+     * +----------------------------+----------+----------+-------------------------------------------+
+     * </pre>
+     * <p>
+     * BackoffIdleStrategy 三阶段退避过程:
+     * <ol>
+     *   <li>自旋阶段: 空转 {@link #IDLE_MAX_SPINS}(10) 次, 纯 CPU 忙等, 延迟最低</li>
+     *   <li>让步阶段: Thread.yield() {@link #IDLE_MAX_YIELDS}(20) 次, 允许同优先级线程运行</li>
+     *   <li>停泊阶段: LockSupport.parkNanos(), 从 {@link #IDLE_MIN_PARK_NS}(1us) 指数倍增到
+     *       {@link #IDLE_MAX_PARK_NS}(1ms), 真正释放 CPU</li>
+     * </ol>
+     * <p>
+     * 配置方式(系统属性):
+     * <ul>
+     *   <li>{@code aeron.sender.idle.strategy} - Sender 线程 (DEDICATED 模式)</li>
+     *   <li>{@code aeron.receiver.idle.strategy} - Receiver 线程 (DEDICATED 模式)</li>
+     *   <li>{@code aeron.conductor.idle.strategy} - Conductor 线程 (DEDICATED / SHARED_NETWORK 模式)</li>
+     *   <li>{@code aeron.sharednetwork.idle.strategy} - Sender+Receiver 共享线程 (SHARED_NETWORK 模式)</li>
+     *   <li>{@code aeron.shared.idle.strategy} - 全部共享线程 (SHARED 模式)</li>
+     * </ul>
      */
     private static final String DEFAULT_IDLE_STRATEGY = "org.agrona.concurrent.BackoffIdleStrategy";
 
     /**
-     * Spin on no activity before backing off to yielding.
+     * BackoffIdleStrategy 第一阶段: 自旋次数上限。
+     * 在此阶段线程不让出 CPU, 以空循环等待, 适合等待极短暂的条件变化(如 CAS 竞争)。
      */
     public static final long IDLE_MAX_SPINS = 10;
 
     /**
-     * Yield the thread so others can run before backing off to parking.
+     * BackoffIdleStrategy 第二阶段: Thread.yield() 次数上限。
+     * 让出 CPU 时间片给同优先级线程, 但不进入阻塞状态, 延迟仍然很低。
      */
     public static final long IDLE_MAX_YIELDS = 20;
 
     /**
-     * Park for the minimum period of time which is typically 50-55 microseconds on 64-bit non-virtualised Linux.
-     * You will typically get 50-55 microseconds plus the number of nanoseconds requested if a core is available.
-     * On Windows expect to wait for at least 16ms or 1ms if the high-res timers are enabled.
+     * BackoffIdleStrategy 第三阶段: 最小停泊时间 (纳秒)。
+     * 在 64 位非虚拟化 Linux 上, LockSupport.parkNanos() 实际精度约 50-55 微秒。
+     * Windows 上至少 16ms (启用高精度定时器后约 1ms)。
      */
     public static final long IDLE_MIN_PARK_NS = 1000;
 
     /**
-     * Maximum back-off park time which doubles on each interval stepping up from the min park idle.
+     * BackoffIdleStrategy 第三阶段: 最大停泊时间。
+     * 从 MIN_PARK 开始每次翻倍, 直到达到此上限 (1ms)。持续无工作时稳定在此间隔。
      */
     public static final long IDLE_MAX_PARK_NS = TimeUnit.MILLISECONDS.toNanos(1);
 
     /**
-     * {@link IdleStrategy} to be used when mode can be controlled via a counter.
+     * 可通过共享内存 Counter 在运行时动态切换的空闲策略。
+     * Counter 值映射: 0=NOT_CONTROLLED, 1=PARK, 2=SPIN, 3=YIELD。
+     * 适用场景: 需要在运行时根据负载动态调整延迟/CPU 平衡的系统, 例如交易时段用 SPIN, 非交易时段用 PARK。
      */
     public static final String CONTROLLABLE_IDLE_STRATEGY = "org.agrona.concurrent.ControllableIdleStrategy";
 
     /**
-     * Property name for {@link IdleStrategy} to be employed by {@link Sender} for {@link ThreadingMode#DEDICATED}.
+     * Sender 线程的空闲策略 (仅 DEDICATED 模式生效)。
+     * Sender 负责将 LogBuffer 数据通过网络发送, 对延迟敏感的场景建议使用 BusySpin 或 Yielding。
      */
     @Config(skipCDefaultValidation = true)
     public static final String SENDER_IDLE_STRATEGY_PROP_NAME = "aeron.sender.idle.strategy";
 
     /**
-     * Default idle strategy for the sender thread.
+     * Sender 线程空闲策略默认值: BackoffIdleStrategy。
      */
     @Config
     public static final String SENDER_IDLE_STRATEGY_DEFAULT = DEFAULT_IDLE_STRATEGY;
 
     /**
-     * Property name for {@link IdleStrategy} to be employed by {@link Receiver} for {@link ThreadingMode#DEDICATED}.
+     * Receiver 线程的空闲策略 (仅 DEDICATED 模式生效)。
+     * Receiver 负责从网络接收数据写入 LogBuffer, 通常与 Sender 使用相同策略。
      */
     @Config(skipCDefaultValidation = true)
     public static final String RECEIVER_IDLE_STRATEGY_PROP_NAME = "aeron.receiver.idle.strategy";
 
     /**
-     * Default idle strategy for the receiver thread.
+     * Receiver 线程空闲策略默认值: BackoffIdleStrategy。
      */
     @Config
     public static final String RECEIVER_IDLE_STRATEGY_DEFAULT = DEFAULT_IDLE_STRATEGY;
 
     /**
-     * Property name for {@link IdleStrategy} to be employed by {@link DriverConductor} for
-     * {@link ThreadingMode#DEDICATED} and {@link ThreadingMode#SHARED_NETWORK}.
+     * Conductor 线程的空闲策略 (DEDICATED 和 SHARED_NETWORK 模式生效)。
+     * Conductor 处理控制面命令(创建/删除 Publication/Subscription、心跳检测等),
+     * 延迟容忍度较高, 一般无需用 BusySpin, 默认 Backoff 即可。
      */
     @Config(skipCDefaultValidation = true)
     public static final String CONDUCTOR_IDLE_STRATEGY_PROP_NAME = "aeron.conductor.idle.strategy";
 
     /**
-     * Default idle strategy for the conductor thread.
+     * Conductor 线程空闲策略默认值: BackoffIdleStrategy。
      */
     @Config
     public static final String CONDUCTOR_IDLE_STRATEGY_DEFAULT = DEFAULT_IDLE_STRATEGY;
 
     /**
-     * Property name for {@link IdleStrategy} to be employed by {@link Sender} and {@link Receiver} for
-     * {@link ThreadingMode#SHARED_NETWORK}.
+     * Sender + Receiver 共享线程的空闲策略 (仅 SHARED_NETWORK 模式生效)。
+     * 两个 Agent 复合在同一线程, 轮流执行 doWork(), 共享同一个 IdleStrategy。
      */
     @Config(skipCDefaultValidation = true)
     public static final String SHARED_NETWORK_IDLE_STRATEGY_PROP_NAME = "aeron.sharednetwork.idle.strategy";
 
     /**
-     * Default idle strategy for the shared network thread.
+     * 共享网络线程空闲策略默认值: BackoffIdleStrategy。
      */
     @Config
     public static final String SHARED_NETWORK_IDLE_STRATEGY_DEFAULT = DEFAULT_IDLE_STRATEGY;
 
     /**
-     * Property name for {@link IdleStrategy} to be employed by {@link Sender}, {@link Receiver},
-     * and {@link DriverConductor} for {@link ThreadingMode#SHARED}.
+     * 全部 Agent 共享线程的空闲策略 (仅 SHARED 模式生效)。
+     * Sender + Receiver + Conductor 三个 Agent 复合在同一线程中轮流执行。
+     * 适用于资源受限环境(嵌入式、测试), 但吞吐量和延迟均不如 DEDICATED。
      */
     @Config(skipCDefaultValidation = true)
     public static final String SHARED_IDLE_STRATEGY_PROP_NAME = "aeron.shared.idle.strategy";
 
     /**
-     * Default idle strategy for the shared thread.
+     * 全部共享线程空闲策略默认值: BackoffIdleStrategy。
      */
     @Config
     public static final String SHARED_IDLE_STRATEGY_DEFAULT = DEFAULT_IDLE_STRATEGY;
@@ -2116,11 +2157,14 @@ public final class Configuration
     }
 
     /**
-     * Get the {@link IdleStrategy} that should be applied to {@link org.agrona.concurrent.Agent}s.
+     * 根据策略名称创建对应的 {@link IdleStrategy} 实例。
+     * <p>
+     * 支持全限定类名或别名(alias), 例如 "noop"、"spin"、"yield"、"sleep-ns"、"sleep-ms"、"backoff"、"controllable"。
+     * 若均不匹配则通过反射实例化自定义策略类(需提供无参构造函数)。
      *
-     * @param strategyName       of the class to be created.
-     * @param controllableStatus status indicator for what the strategy should do.
-     * @return the newly created IdleStrategy.
+     * @param strategyName       策略类名或别名
+     * @param controllableStatus ControllableIdleStrategy 所需的状态指示器, 其他策略可为 null
+     * @return 新创建的 IdleStrategy 实例
      */
     public static IdleStrategy agentIdleStrategy(final String strategyName, final StatusIndicator controllableStatus)
     {
@@ -2128,37 +2172,52 @@ public final class Configuration
 
         switch (strategyName)
         {
+            // NoOp: idle() 什么都不做, 等价于纯忙等。CPU 100%, 延迟极低。
+            // 与 BusySpin 区别: BusySpin 会调用 Thread.onSpinWait()(x86 PAUSE 指令, 降低功耗和流水线惩罚)
             case NoOpIdleStrategy.ALIAS:
             case "org.agrona.concurrent.NoOpIdleStrategy":
                 idleStrategy = NoOpIdleStrategy.INSTANCE;
                 break;
 
+            // BusySpin: 调用 Thread.onSpinWait() 提示 CPU 当前在自旋等待。
+            // x86 上映射为 PAUSE 指令, 减少超线程竞争和功耗。适合独占 CPU 核心的超低延迟场景。
             case BusySpinIdleStrategy.ALIAS:
             case "org.agrona.concurrent.BusySpinIdleStrategy":
                 idleStrategy = BusySpinIdleStrategy.INSTANCE;
                 break;
 
+            // Yielding: 调用 Thread.yield() 让出 CPU 时间片。
+            // 比 BusySpin 允许同核其他线程获得执行机会, 但延迟仍然很低。
             case YieldingIdleStrategy.ALIAS:
             case "org.agrona.concurrent.YieldingIdleStrategy":
                 idleStrategy = YieldingIdleStrategy.INSTANCE;
                 break;
 
+            // Sleeping (纳秒级): 调用 LockSupport.parkNanos(1ns)。
+            // 实际睡眠时间取决于 OS 调度器精度(Linux ~50us, Windows ~1-16ms)。
             case SleepingIdleStrategy.ALIAS:
             case "org.agrona.concurrent.SleepingIdleStrategy":
                 idleStrategy = new SleepingIdleStrategy();
                 break;
 
+            // Sleeping (毫秒级): 调用 Thread.sleep(1ms)。
+            // CPU 占用极低, 适合后台监控、日志刷盘等非关键路径。
             case SleepingMillisIdleStrategy.ALIAS:
             case "org.agrona.concurrent.SleepingMillisIdleStrategy":
                 idleStrategy = new SleepingMillisIdleStrategy();
                 break;
 
+            // Backoff (默认策略): 三阶段自适应退避 — spin → yield → park。
+            // 有工作时保持低延迟(spin), 无工作时自动降低 CPU 占用(park)。
+            // 大多数场景的最佳默认选择。
             case BackoffIdleStrategy.ALIAS:
             case DEFAULT_IDLE_STRATEGY:
                 idleStrategy = new BackoffIdleStrategy(
                     IDLE_MAX_SPINS, IDLE_MAX_YIELDS, IDLE_MIN_PARK_NS, IDLE_MAX_PARK_NS);
                 break;
 
+            // Controllable: 通过共享内存 Counter 在运行时切换行为。
+            // 初始状态为 PARK, 可通过 SetControllableIdleStrategy 工具或直接修改 Counter 值切换。
             case ControllableIdleStrategy.ALIAS:
             case CONTROLLABLE_IDLE_STRATEGY:
                 Objects.requireNonNull(controllableStatus);
@@ -2166,6 +2225,7 @@ public final class Configuration
                 idleStrategy = new ControllableIdleStrategy(controllableStatus);
                 break;
 
+            // 自定义策略: 通过反射加载用户提供的 IdleStrategy 实现类
             default:
                 try
                 {

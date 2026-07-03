@@ -136,6 +136,10 @@ final class ClientCommandAdapter implements ControlledMessageHandler
                     final int streamId = subscriptionMsgFlyweight.streamId();
                     final String channel = subscriptionMsgFlyweight.channel();
 
+                    // 根据 channel URI 前缀三路分发：
+                    // "aeron:ipc"    → IPC 订阅（进程内共享 LogBuffer）
+                    // "aeron-spy:*"  → Spy 订阅（本地窃听 NetworkPublication，不走网络）
+                    // 其他           → 普通网络订阅（通过 UDP 接收数据）
                     if (channel.startsWith(IPC_CHANNEL))
                     {
                         conductor.onAddIpcSubscription(channel, streamId, correlationId, clientId);

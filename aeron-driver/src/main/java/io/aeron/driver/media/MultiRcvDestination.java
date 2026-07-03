@@ -30,10 +30,28 @@ import java.util.Arrays;
 import static io.aeron.driver.media.ReceiveChannelEndpoint.DESTINATION_ADDRESS_TIMEOUT;
 import static io.aeron.driver.media.UdpChannelTransport.onSendError;
 
+/**
+ * MDS（Multi-Destination Subscription）接收端的多传输管理。
+ *
+ * <p>MDS 场景：Subscriber 订阅来自多个 Publisher 地址的数据流（与 MDC 相反）。
+ * 每个 Publisher 地址对应一个 {@link ReceiveDestinationTransport}（独立 socket），
+ * 本类管理这些 transport 的生命周期，并将 SM/NAK 等控制帧发回给各 Publisher。
+ *
+ * <p>transports 数组设计：
+ * 采用稀疏数组（可含 null），移除 transport 时置 null 而非移动元素，
+ * 避免 transportIndex 失效（ImageConnection 中记录了 transportIndex，依赖其稳定性）。
+ *
+ * <p>与 SendChannelEndpoint 的对应关系：
+ * <pre>
+ *   MDC Publisher → MultiSndDestination（一个 socket，向多个 Subscriber 发数据）
+ *   MDS Subscriber → MultiRcvDestination（多个 socket，从多个 Publisher 接收数据）
+ * </pre>
+ */
 final class MultiRcvDestination
 {
     private static final ReceiveDestinationTransport[] EMPTY_TRANSPORTS = new ReceiveDestinationTransport[0];
 
+    // 稀疏数组：transportIndex 与 ImageConnection.transportIndex 对应，不能随意移位
     private ReceiveDestinationTransport[] transports = EMPTY_TRANSPORTS;
 
     void close(final ErrorHandler errorHandler)
@@ -52,10 +70,16 @@ final class MultiRcvDestination
         }
     }
 
+    /**
+     * 添加新的接收目标 transport，复用已有的 null 槽位（避免数组无限增长）。
+     *
+     * @return 分配到的数组下标（transportIndex），调用方需保存以便后续 remove
+     */
     int addDestination(final ReceiveDestinationTransport transport)
     {
-        int index = transports.length;
+        int index = transports.length; // 默认追加到末尾
 
+        // 优先复用已有 null 槽位（之前 removeDestination 留下的空洞）
         for (int i = 0, length = transports.length; i < length; i++)
         {
             if (null == transports[i])
@@ -71,6 +95,9 @@ final class MultiRcvDestination
         return index;
     }
 
+    /**
+     * 移除指定下标的 transport（置 null 保持其他 slot 的 index 稳定）。
+     */
     void removeDestination(final int transportIndex)
     {
         transports[transportIndex] = null;
@@ -141,6 +168,18 @@ final class MultiRcvDestination
         }
     }
 
+    /**
+     * 向所有活跃的 Publisher 地址发送控制帧（SM 或 NAK）。
+     *
+     * <p>MDS 场景：Subscriber 需要向每个 Publisher 都发送 SM（告知消费位置和窗口），
+     * 或发送 NAK（请求重传）。imageConnections 与 transports 数组下标对齐，
+     * 通过 transportIndex 找到对应的 socket 和目标地址。
+     *
+     * <p>活跃性检测：若某 Publisher 超过 DESTINATION_ADDRESS_TIMEOUT 无活动，
+     * 则跳过（避免向失效地址发送）。
+     *
+     * @return 所有目标发送字节数的最小值（全部成功时等于 bytesToSend）
+     */
     int sendToAll(
         final ImageConnection[] imageConnections, final ByteBuffer buffer, final int bytesToSend, final long nowNs)
     {
@@ -154,6 +193,7 @@ final class MultiRcvDestination
             if (null != connection)
             {
                 final UdpChannelTransport transport = transports[i];
+                // 只向最近有活动的 Publisher 发送（超时的跳过）
                 if (null != transport && ((connection.timeOfLastActivityNs + DESTINATION_ADDRESS_TIMEOUT) - nowNs > 0))
                 {
                     buffer.position(0);

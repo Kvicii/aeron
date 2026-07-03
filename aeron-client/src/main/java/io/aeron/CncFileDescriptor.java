@@ -27,24 +27,33 @@ import java.nio.file.attribute.BasicFileAttributes;
 import static org.agrona.BitUtil.*;
 
 /**
- * Description of the command and control file used between driver and clients.
+ * CnC（Command and Control）文件描述符 —— Aeron 监控体系的核心基础设施。
  * <p>
- * File Layout
+ * CnC 文件（默认名 cnc.dat）通过 mmap 映射到共享内存，是 Driver、Client、监控工具之间的通信介质。
+ * 任意进程只需 mmap 打开此文件即可读取所有计数器和错误日志，实现零侵入监控。
+ * <p>
+ * 文件布局（各区域紧密排列，偏移量由 MetaData 区记录的长度字段计算）：
  * <pre>
  *  +-----------------------------+
- *  |          Meta Data          |
+ *  |    Meta Data (128B)         |  ← 版本号、各区长度、Driver PID、启动时间、页大小
  *  +-----------------------------+
- *  |      to-driver Buffer       |
+ *  |    to-driver Buffer         |  ← Client → Driver 命令 RingBuffer（ADD_PUBLICATION 等）
  *  +-----------------------------+
- *  |      to-clients Buffer      |
+ *  |    to-clients Buffer        |  ← Driver → Client 广播 BroadcastBuffer（onAvailableImage 等）
  *  +-----------------------------+
- *  |   Counters Metadata Buffer  |
+ *  |  Counters Metadata Buffer   |  ← 计数器的 label、typeId、key（registrationId/sessionId/streamId/channel）
  *  +-----------------------------+
- *  |    Counters Values Buffer   |
+ *  |   Counters Values Buffer    |  ← 计数器的实际值，每个占一个 cache line（避免 false sharing）
  *  +-----------------------------+
- *  |          Error Log          |
+ *  |        Error Log            |  ← DistinctErrorLog，记录去重后的错误信息
  *  +-----------------------------+
  * </pre>
+ * <p>
+ * 监控工具（如 AeronStat）使用方式：
+ * 1. mmap 打开 cnc.dat
+ * 2. 读取 MetaData 获取各区偏移量和长度
+ * 3. 创建 CountersReader（指向 Counters Metadata + Values Buffer）
+ * 4. forEach 遍历所有活跃计数器，读取 label + value
  * <p>
  * Metadata Layout {@link #CNC_VERSION}
  * <pre>
@@ -315,7 +324,9 @@ public final class CncFileDescriptor
     }
 
     /**
-     * Signal that the CnC file is ready for use by client by writing the version into the CnC file.
+     * 通知客户端 CnC 文件已就绪 —— 通过 volatile 写入版本号。
+     * 客户端启动时会 spin-wait 直到读到非零版本号，才开始使用 CnC 文件。
+     * 这是 Driver 初始化的最后一步，确保所有 buffer 区域都已正确填充。
      *
      * @param cncMetaDataBuffer for the CnC file.
      */

@@ -26,15 +26,28 @@ import java.net.InetSocketAddress;
 import static io.aeron.logbuffer.LogBufferDescriptor.computePosition;
 
 /**
- * Default unicast sender flow control strategy.
- * <p>
- * Max of right edges.
- * No tracking of receivers.
+ * 单播默认流控策略（Unicast Flow Control）。
+ *
+ * <p>核心规则：取所有 SM 反馈的右沿最大值作为 senderLimit。
+ * <pre>
+ *   senderLimit = max(senderLimit, consumptionPosition + receiverWindowLength)
+ * </pre>
+ *
+ * <p>特点：
+ * <ul>
+ *   <li>不跟踪接收者列表（单播下只有一个接收者，无需维护）</li>
+ *   <li>无空闲清理逻辑（onIdle 直接返回原值）</li>
+ *   <li>永远 {@code hasRequiredReceivers == true}（单播不需要组大小概念）</li>
+ *   <li>senderLimit 单调递增（Math.max 保证不回退）</li>
+ * </ul>
+ *
+ * <p>与 {@link MaxMulticastFlowControl} 代码几乎一致——组播场景下 Max 策略等价于 Unicast，
+ * 即 Publisher 以最快接收者的速度前进，慢接收者可能丢失数据。
  */
 public class UnicastFlowControl implements FlowControl
 {
     /**
-     * Multiple of receiver window to allow for a retransmit action.
+     * 重传窗口倍数：单次 NAK 最多可重传 {@code receiverWindow * multiple} 字节。
      */
     private int retransmitReceiverWindowMultiple;
 
@@ -46,7 +59,14 @@ public class UnicastFlowControl implements FlowControl
     }
 
     /**
-     * {@inheritDoc}
+     * 根据 SM 计算新的 senderLimit。
+     *
+     * <p>流程：
+     * <ol>
+     *   <li>将 SM 中的 (termId, termOffset) 组合成绝对流位置</li>
+     *   <li>加上 receiverWindowLength 得到接收者窗口右沿</li>
+     *   <li>与当前 senderLimit 取最大值（单调不减）</li>
+     * </ol>
      */
     public long onStatusMessage(
         final StatusMessageFlyweight flyweight,
@@ -66,7 +86,7 @@ public class UnicastFlowControl implements FlowControl
     }
 
     /**
-     * {@inheritDoc}
+     * 单播无需特殊处理 SETUP 触发请求（没有组冷启动保护概念）。
      */
     public void onTriggerSendSetup(
         final StatusMessageFlyweight flyweight,
@@ -76,7 +96,7 @@ public class UnicastFlowControl implements FlowControl
     }
 
     /**
-     * {@inheritDoc}
+     * 单播下 SETUP 发送不改变 senderLimit（无保护期逻辑）。
      */
     public long onSetup(
         final SetupFlyweight flyweight,
@@ -89,14 +109,14 @@ public class UnicastFlowControl implements FlowControl
     }
 
     /**
-     * {@inheritDoc}
+     * 单播不跟踪接收者，故不需要处理接收者错误。
      */
     public void onError(final ErrorFlyweight errorFlyweight, final InetSocketAddress receiverAddress, final long timeNs)
     {
     }
 
     /**
-     * {@inheritDoc}
+     * 初始化：仅解析 URI 中的 rrwm（重传窗口倍数）参数。
      */
     public void initialize(
         final MediaDriver.Context context,
@@ -122,7 +142,7 @@ public class UnicastFlowControl implements FlowControl
     }
 
     /**
-     * {@inheritDoc}
+     * 单播空闲循环无维护工作，直接返回当前 senderLimit。
      */
     public long onIdle(final long timeNs, final long senderLimit, final long senderPosition, final boolean isEos)
     {
@@ -130,7 +150,7 @@ public class UnicastFlowControl implements FlowControl
     }
 
     /**
-     * {@inheritDoc}
+     * 单播永远视为"已连接"（不依赖接收者数量判断）。
      */
     public boolean hasRequiredReceivers()
     {
@@ -138,7 +158,7 @@ public class UnicastFlowControl implements FlowControl
     }
 
     /**
-     * {@inheritDoc}
+     * 计算单次 NAK 的最大重传长度（复用 FlowControl 的通用算法）。
      */
     public int maxRetransmissionLength(
         final int termOffset,
