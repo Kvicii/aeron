@@ -17,6 +17,9 @@ package io.aeron.exceptions;
 
 /**
  * Indicates an invalid configuration option has been provided.
+ * <p>
+ * 配置项非法(取值越界、互斥选项冲突、必填项缺失)时抛出, 通常在 Context.conclude()/启动阶段快速失败,
+ * 把错误挡在运行期之前.
  */
 public class ConfigurationException extends AeronException
 {

@@ -19,6 +19,14 @@ import io.aeron.exceptions.AeronException;
 
 /**
  * Error codes between media driver and client and the on-wire protocol.
+ * <p>
+ * driver 与 client 之间(以及线协议上)传递的错误码枚举. 每个常量的 {@link #value()} 就是线上传输的整数,
+ * 故顺序与数值是协议契约的一部分——新增码必须加在 "Insert new codes above here" 之上、UNKNOWN_CODE_VALUE
+ * 之前, 保证既有数值永不变动, 老 client 与新 driver 才能兼容.
+ * <p>
+ * {@code ERROR_CODES} 是以 value 为下标的查找表, 在静态块里一次建好, 使 {@link #get(int)} 做 O(1) 反查
+ * 且顺带校验数值无重复. {@link #UNKNOWN_CODE_VALUE}(-1) 是前向兼容哨兵: 收到本版本还不认识的码时归到它,
+ * 避免解析失败.
  */
 public enum ErrorCode
 {
@@ -154,6 +162,8 @@ public enum ErrorCode
      */
     public static ErrorCode get(final int value)
     {
+        // length-2: 数组按 values().length 分配, 末槽对应被跳过填充的 UNKNOWN_CODE_VALUE(-1), 故有效上界是 length-2;
+        // 越界即视为本版本未知的码, 返回哨兵
         if (0 <= value && value <= (ERROR_CODES.length - 2))
         {
             return ERROR_CODES[value];

@@ -27,6 +27,16 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
  * <a target="_blank"
  *    href="https://github.com/aeron-io/aeron/wiki/Transport-Protocol-Specification#rtt-measurement-header">
  * RTT Measurement Frame Header</a> wiki page.
+ * <p>
+ * RTT 测量帧: 接收端(拥塞控制)发探测, 发送端回带 REPLY_FLAG 的应答; 据 echoTimestamp 与
+ * receptionDelta 算往返时延, 供 CUBIC 等拥塞控制估算窗口. 头长 40B, 字节布局(小端):
+ * <pre>
+ *   0  frameLength(4)        4 version(1) flags(1) type(2)
+ *   8  sessionId(4)         12 streamId(4)
+ *   16 echoTimestampNs(8)   24 receptionDelta(8)   32 receiverId(8)
+ * </pre>
+ * receptionDelta = 收到探测到发出应答之间的处理耗时, 从 RTT 中扣除以逼近纯网络往返时延.
+ * receiverId 定位哪个接收者(ReceiveChannelEndpoint 据此过滤发给自己的应答). flags: REPLY(0x80).
  */
 public class RttMeasurementFlyweight extends HeaderFlyweight
 {

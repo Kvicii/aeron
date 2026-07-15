@@ -19,6 +19,11 @@ import org.agrona.DirectBuffer;
 
 /**
  * Function for handling a block of message fragments scanned from the log.
+ * <p>
+ * block poll 的回调, 与逐帧的 {@link FragmentHandler} 相对: 一次交出一段"连续的完整帧"(由
+ * {@link io.aeron.logbuffer.TermBlockScanner} 扫出, 绝不切半帧, padding 帧单独成块). 典型用途是 Archive
+ * 录制 —— RecordingWriter 拿到整段 term 原始字节后零拷贝直写磁盘, 省去逐帧重组. offset 与 length 都已按
+ * {@link io.aeron.logbuffer.FrameDescriptor#FRAME_ALIGNMENT} 对齐.
  */
 @FunctionalInterface
 public interface BlockHandler

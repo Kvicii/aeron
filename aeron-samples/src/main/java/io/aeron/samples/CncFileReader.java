@@ -34,6 +34,11 @@ import static io.aeron.samples.SamplesUtil.mapExistingFileReadOnly;
 
 /**
  * Reader for Aeron CnC file represented by {@link CncFileDescriptor} which can be used for observability.
+ * <p>
+ * 只读映射 driver 维护的 CnC(command-and-control)共享内存文件, 是各类观测工具
+ * (如 {@link AeronStat}、{@link BacklogStat})读取计数器的统一入口: 校验版本兼容后取出
+ * counters meta-data/values 两块子缓冲区包成 {@link CountersReader}, 并暴露 driver 心跳时间戳
+ * 用于判断 driver 是否存活。不与 driver 有任何写交互。
  */
 public final class CncFileReader implements AutoCloseable
 {

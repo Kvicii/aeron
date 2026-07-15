@@ -19,6 +19,9 @@ import io.aeron.exceptions.AeronException;
 
 /**
  * Used to indicate a failed authentication attempt when connecting to a system.
+ * <p>
+ * 认证失败信号异常, 继承 {@link AeronException} 且默认落在 ERROR 分类(非 FATAL): 客户端连接被服务端
+ * {@link SessionProxy#reject()} 拒绝时, 客户端侧握手代码抛出它, 使调用方能与网络/超时等其他失败区分开.
  */
 public class AuthenticationException extends AeronException
 {

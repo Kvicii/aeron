@@ -30,6 +30,11 @@ import static io.aeron.logbuffer.FrameDescriptor.*;
  * buffer for reassembly before delegation.
  * <p>
  * The {@link Header} passed to the delegate on assembling a message will be that of the last fragment.
+ * <p>
+ * 分片消息重组器(单会话 + Action 背压版): "单个 Image" 与 "受控 Action" 两个特性的组合 ——
+ * 单 builder(不查表, 见 {@link ImageFragmentAssembler}) 加上 END 交付被 ABORT 时回退 limit 以便
+ * 重投(见 {@link ControlledFragmentAssembler}). 用于对单个 Image 做 controlledPoll/controlledPeek
+ * 且需要按位置施加背压的场景.
  *
  * @see Image#controlledPoll(ControlledFragmentHandler, int)
  * @see Image#controlledPeek(long, ControlledFragmentHandler, long)
@@ -121,6 +126,7 @@ public class ImageControlledFragmentAssembler implements ControlledFragmentHandl
         }
         else if (header.termOffset() == builder.nextTermOffset())
         {
+            // 记住 append 前的 limit, 供末分片交付被 ABORT 时回退, 使 builder 复原以便下轮重拼
             final int limit = builder.limit();
 
             builder.append(buffer, offset, length);
@@ -130,6 +136,7 @@ public class ImageControlledFragmentAssembler implements ControlledFragmentHandl
                 action = delegate.onFragment(
                     builder.buffer(), 0, builder.limit(), builder.completeHeader(header));
 
+                // ABORT 回退, 其余 Action(CONTINUE/BREAK/COMMIT)视为已消费而 reset
                 if (Action.ABORT == action)
                 {
                     builder.limit(limit);

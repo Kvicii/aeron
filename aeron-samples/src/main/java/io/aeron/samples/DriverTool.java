@@ -33,6 +33,10 @@ import static io.aeron.CncFileDescriptor.*;
  * Tool for printing out Aeron Media Driver Information. A command-and-control (CnC) file is maintained by a
  * media driver in shared memory. This application reads the CnC file and prints its status. Layout of the Cnc file is
  * described in {@link CncFileDescriptor}.
+ * <p>
+ * 与 {@link CncFileReader} 不同, 本工具需要写: terminate 模式下通过 {@link DriverProxy}
+ * 把终止命令写进 CnC 文件里的 to-driver {@link ManyToOneRingBuffer}, driver 的 conductor
+ * 线程轮询到后自行退出——这是驱动进程唯一支持的"远程关闭"方式, 因为它没有单独的控制端口。
  */
 public class DriverTool
 {

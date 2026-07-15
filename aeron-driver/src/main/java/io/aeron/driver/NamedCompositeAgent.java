@@ -21,6 +21,14 @@ import org.agrona.concurrent.CompositeAgent;
 
 import java.util.List;
 
+/**
+ * 给 Agrona {@link CompositeAgent} 挂名的薄包装: 在组合 roleName 前拼上 driver 的 aeronDirectoryName.
+ * <p>
+ * 用于收缩线程数的 threading mode(见 {@link MediaDriver} 启动逻辑): SHARED 模式把
+ * conductor + sender + receiver 三个 Agent 串进同一线程轮转, SHARED_NETWORK 模式合并 sender + receiver.
+ * 组合后的线程名若只用 CompositeAgent 默认的 "[sender, receiver, ...]", 同机跑多个 driver 时无法区分
+ * 线程属于哪个实例; 以 aeronDirectoryName 作前缀后, jstack / 监控里一眼可辨.
+ */
 class NamedCompositeAgent extends CompositeAgent
 {
     private final String name;

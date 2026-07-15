@@ -34,6 +34,14 @@ import static io.aeron.logbuffer.FrameDescriptor.*;
  * Session based buffers will be allocated and grown as necessary based on the length of messages to be assembled.
  * When sessions go inactive see {@link UnavailableImageHandler}, it is possible to free the buffer by calling
  * {@link #freeSessionBuffer(int)}.
+ * <p>
+ * 分片消息重组器(多会话 + Action 背压版): 与 {@link FragmentAssembler} 同样按 sessionId 分表重组分片,
+ * 区别是委派 {@link ControlledFragmentHandler}, delegate 可返回 ABORT/BREAK/COMMIT/CONTINUE 控制轮询推进.
+ * <p>
+ * ABORT 的重组难点: 交付完整消息时若 delegate 返回 ABORT(要求"本片不推进位置, 下次重投"), 那么下一轮
+ * 会用同一个 END 分片再次调用本方法, 若已 reset 就会丢掉整条消息. 故在 append 前先记住旧 limit,
+ * ABORT 时用 {@code builder.limit(limit)} 把刚 append 进去的末段回退, 使 builder 恢复到 append 前的状态,
+ * 从而下次重投可原样重拼; 非 ABORT 才 reset. 这是与非受控版唯一的实质差异.
  *
  * @see Subscription#controlledPoll(ControlledFragmentHandler, int)
  * @see Image#controlledPoll(ControlledFragmentHandler, int)
@@ -116,6 +124,7 @@ public class ControlledFragmentAssembler implements ControlledFragmentHandler
         final byte flags = header.flags();
         Action action = Action.CONTINUE;
 
+        // UNFRAGMENTED 快路径: 零拷贝直接委派, delegate 的 Action 原样返回给轮询循环
         if ((flags & UNFRAGMENTED) == UNFRAGMENTED)
         {
             action = delegate.onFragment(buffer, offset, length, header);
@@ -133,8 +142,10 @@ public class ControlledFragmentAssembler implements ControlledFragmentHandler
             final BufferBuilder builder = builderBySessionIdMap.get(header.sessionId());
             if (null != builder)
             {
+                // 连续性校验同非受控版: termOffset 命中锚点才拼接, 否则半成品作废
                 if (header.termOffset() == builder.nextTermOffset())
                 {
+                    // 记住 append 前的 limit, 供 END 分片交付被 ABORT 时回退
                     final int limit = builder.limit();
 
                     builder.append(buffer, offset, length);
@@ -144,6 +155,8 @@ public class ControlledFragmentAssembler implements ControlledFragmentHandler
                         action = delegate.onFragment(
                             builder.buffer(), 0, builder.limit(), builder.completeHeader(header));
 
+                        // ABORT: 位置不推进, 下轮会用同一 END 分片重投; 回退 limit 使 builder 复原以便重拼,
+                        // 若此时 reset 则整条消息丢失
                         if (Action.ABORT == action)
                         {
                             builder.limit(limit);

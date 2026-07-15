@@ -30,6 +30,17 @@ import static org.agrona.BitUtil.*;
  * <a target="_blank"
  *    href="https://github.com/aeron-io/aeron/wiki/Transport-Protocol-Specification">Protocol Specification</a>
  * wiki page.
+ * <p>
+ * name-resolution 帧(type=0x07, HDR_TYPE_RES)里的一条变长条目 —— 一个解析帧把多条 entry 背靠背紧密打包.
+ * 服务于 {@link io.aeron.driver.DriverNameResolver}: Aeron 去中心化的名字解析 / 邻居 gossip 协议(类 DNS
+ * 但无中心服务器). 每个 driver 周期性广播描述自身的 SELF 条目(name -> ip:port)并转发已知邻居条目, 收方
+ * DriverNameResolverCache 按 age 缓存并老化, 从而全网最终一致地互相发现.
+ * <p>
+ * 条目布局(变长, 与定长 flyweight 不同): resType@0(IPv4=0x01 / IPv6=0x02)决定地址长度进而决定 name 偏移;
+ * flags@1 的 SELF_FLAG 表示"本条描述发送者自己"(区分自报与转发的邻居); udpPort@2(short) / ageInMs@4
+ * (自上次活跃的年龄, 供收方判新旧、老化) / address@8(4 或 16 字节) / name(short 长度前缀 + ASCII 字节).
+ * name 起始偏移随 resType 浮动, 由 {@link #nameOffset(byte)} 计算; {@link #entryLength()} 按 8 字节对齐,
+ * 好让下一条 entry 对齐落位, 解析时逐条按 entryLength 步进.
  */
 public class ResolutionEntryFlyweight extends HeaderFlyweight
 {
@@ -55,6 +66,9 @@ public class ResolutionEntryFlyweight extends HeaderFlyweight
 
     /**
      * (S) - Self flag.
+     * <p>
+     * 置位表示该条目是发送方在自报本机地址; 未置位则是转发(gossip 中继)来的某个邻居条目. 收方据此把"自报"
+     * 视为权威来源, 并对自报的通配地址(见 {@link #isAnyLocalAddress})改用报文源地址来学习.
      */
     public static final short SELF_FLAG = 0x80;
 
@@ -378,6 +392,9 @@ public class ResolutionEntryFlyweight extends HeaderFlyweight
 
     /**
      * Total length of the entry in bytes.
+     * <p>
+     * 末尾对齐到 SIZE_OF_LONG(8 字节): 使解析时"当前偏移 + entryLength()"落在 8 字节边界, 下一条 entry 起始
+     * 对齐、可安全按原生对齐读多字节字段; 打包侧 {@link #entryLengthRequired(byte, int)} 用同一算式预估长度.
      *
      * @return total length of the entry in bytes.
      */
@@ -390,6 +407,9 @@ public class ResolutionEntryFlyweight extends HeaderFlyweight
 
     /**
      * Offset in the entry at which the name begins depending on resolution type.
+     * <p>
+     * name 紧跟在地址之后, 而 IPv4(4B)与 IPv6(16B)地址长度不同, 故 name 偏移随 resType 浮动 —— 这正是本条目
+     * 变长、字段需按 resType 动态定位的根因.
      *
      * @param resType for the protocol family.
      * @return offset in the entry at which the name field begins.
@@ -442,6 +462,9 @@ public class ResolutionEntryFlyweight extends HeaderFlyweight
 
     /**
      * Is the local address a match for binding a socket to ANY IP.
+     * <p>
+     * 检测 0.0.0.0 / :: 这类通配地址: 若某 driver 绑定在 ANY 上, 它 SELF 条目里的地址是全 0, 对邻居毫无定位
+     * 意义, 收方便改用报文源地址(srcAddress)学习其真实 IP, 而非采信全 0 的自报地址.
      *
      * @param address       to check which can be IPv4 or IPv6.
      * @param addressLength of the address in bytes.

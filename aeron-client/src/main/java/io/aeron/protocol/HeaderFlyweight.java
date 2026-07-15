@@ -36,9 +36,15 @@ import static org.agrona.BitUtil.SIZE_OF_SHORT;
  *  +-------------+---------------+---------------------------------+
  *  |                       Depends on Type                        ...
  * </pre>
+ *
+ * <p>所有 Aeron 网络帧的公共头基类(8 字节): frameLength / version / flags / type. flyweight 模式:
+ * 类本身 {@code extends UnsafeBuffer}: "对象即缓冲区", 用 wrap 复用同一实例读写不同帧, 热路径零分配.
+ * 全字段小端序(与 x86/ARM 原生序一致, 免字节序转换). type 区分帧种类, 见下方 HDR_TYPE_* 常量.
  */
 public class HeaderFlyweight extends UnsafeBuffer
 {
+    // 帧类型枚举值(写入 type 字段, 偏移 6): PAD 为 term 尾部填充帧; DATA 承载消息; NAK/SM/ERR/SETUP/RTTM
+    // 为控制帧; RES 为名字解析; ATS_*/RSP_SETUP 为扩展. isValidFrame 只按 version 校验, type 交由分发层判定.
     /**
      * Header type PAD.
      */
@@ -109,6 +115,7 @@ public class HeaderFlyweight extends UnsafeBuffer
      */
     public static final byte CURRENT_VERSION = 0x0;
 
+    // 公共头字段偏移: frameLength@0(4B) / version@4(1B) / flags@5(1B) / type@6(2B), 最小头长 MIN=8
     /**
      * Offset in the frame at which the frame length field begins.
      */

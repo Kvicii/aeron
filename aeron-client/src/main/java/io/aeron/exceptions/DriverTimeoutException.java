@@ -17,6 +17,9 @@ package io.aeron.exceptions;
 
 /**
  * A timeout has occurred while waiting on the media driver responding to an operation.
+ * <p>
+ * client 等 driver 对某操作(如 add publication/subscription)的响应超时, 通常因 driver 卡死或未在运行,
+ * 表现为 driver 无心跳更新. FATAL.
  */
 public class DriverTimeoutException extends TimeoutException
 {

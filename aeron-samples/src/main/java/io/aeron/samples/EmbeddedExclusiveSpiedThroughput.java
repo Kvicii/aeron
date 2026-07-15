@@ -38,6 +38,11 @@ import static org.agrona.SystemUtil.loadPropertiesFiles;
 /**
  * Throughput test using {@link ExclusivePublication#offer(DirectBuffer, int, int)} over UDP transport by spying via
  * IPC.
+ * <p>
+ * 演示 spy 订阅(channel 前缀 aeron-spy:): publication 仍按 UDP 语义收发, 但本进程内的订阅者用
+ * spy 直接旁路读取本地 term buffer, 不经网络栈回环, 零额外拷贝/延迟。spiesSimulateConnection(true)
+ * 让 driver 把"至少有一个 spy 订阅者"也计入 publication 的 isConnected() 判定, 因此发布端无需等
+ * 真实网络订阅者出现即可开始发送而不被判定为未连接。
  */
 public class EmbeddedExclusiveSpiedThroughput
 {

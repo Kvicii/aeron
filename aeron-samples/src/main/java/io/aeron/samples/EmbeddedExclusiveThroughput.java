@@ -32,6 +32,9 @@ import static org.agrona.SystemUtil.loadPropertiesFiles;
 
 /**
  * Throughput test using {@link ExclusivePublication#offer(DirectBuffer, int, int)} over UDP transport.
+ * <p>
+ * 本组吞吐样例中最基础的一支: 真实走 UDP 收发(相对 IPC/spy 系列), 用普通 offer() 而非 tryClaim,
+ * 作为 UDP 传输层开销的基准对照。
  */
 public class EmbeddedExclusiveThroughput
 {

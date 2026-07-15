@@ -26,6 +26,14 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
  * <p>
  * <a target="_blank" href="https://github.com/aeron-io/aeron/wiki/Transport-Protocol-Specification#stream-setup">
  *     Stream Response Setup</a> wiki page.
+ * <p>
+ * Response Setup 控制帧(type=0x0B, HDR_TYPE_RSP_SETUP): 服务于"响应通道"(request-response)特性的握手.
+ * 当订阅端被建成响应通道时, 它在 ReceiveChannelEndpoint.sendResponseSetup 里分配一个 responseSessionId,
+ * 用本帧沿控制通道发回原发布端(SendChannelEndpoint.onResponseSetup, 经 ControlTransportPoller 分发),
+ * 从而把"请求流"与将来回程的"响应流"用 responseSessionId 关联起来 —— 发布者据此知道该监听哪个 session 收
+ * 响应. 方向与数据帧相反(收方 -> 发方), 与 SETUP 帧对称, 但专用于响应侧的会话协商.
+ * <p>
+ * 定长 20 字节: 8 字节公共头 + sessionId@8 / streamId@12(定位原请求流) + responseSessionId@16(回程会话).
  */
 public class ResponseSetupFlyweight extends HeaderFlyweight
 {
@@ -134,6 +142,8 @@ public class ResponseSetupFlyweight extends HeaderFlyweight
 
     /**
      * Set stream id field.
+     * <p>
+     * (上游 Javadoc 与形参名沿用了 streamId, 实际写入的是 responseSessionId 字段@16; 此处仅注释, 不改代码.)
      *
      * @param streamId field value.
      * @return this for a fluent API.

@@ -21,23 +21,42 @@ import io.aeron.protocol.StatusMessageFlyweight;
 import java.net.InetSocketAddress;
 
 /**
- * Minimum multicast sender flow control strategy. Uses the {@link AbstractMinMulticastFlowControl}, but specifies that
- * the group membership for a given receiver is always <code>true</code>, so it tracks the minimum for all receivers.
+ * 组播最小流控策略(Min Multicast Flow Control):  木桶原则, Publisher 受最慢接收者约束.
+ *
+ * <p>继承自 {@link AbstractMinMulticastFlowControl}, 总是将 matchesTag 传 true:
+ * 即<b>所有</b>发送 SM 的接收者都被跟踪, 不区分 tag.
+ *
+ * <p>流控语义:
+ * <pre>
+ *   senderLimit = min(receiver.lastPositionPlusWindow) 对所有接收者
+ * </pre>
+ * 任何一个接收者落后, 都会拖慢 Publisher.
+ *
+ * <p>适用场景:
+ * <ul>
+ *   <li>要求所有接收者都可靠收到数据(不能丢)</li>
+ *   <li>接收者数量稳定且性能相近</li>
+ *   <li>URI 指定 {@code aeron:udp?fc=min,g:/3}(等待至少 3 个接收者)</li>
+ * </ul>
+ *
+ * <p>若仅需跟踪<b>指定组</b>的接收者(而非全部), 改用 {@link TaggedMulticastFlowControl}.
  */
 public class MinMulticastFlowControl extends AbstractMinMulticastFlowControl
 {
     /**
-     * URI param value to identify this {@link FlowControl} strategy.
+     * URI 参数值标识: {@code aeron:udp?fc=min}.
      */
     public static final String FC_PARAM_VALUE = "min";
 
     MinMulticastFlowControl()
     {
-        super(false);
+        super(false); // isGroupTagAware = false, 不使用 gtag 筛选
     }
 
     /**
      * {@inheritDoc}
+     * <p>
+     * 所有 SM 都视为匹配(matchesTag=true), 委托给基类的木桶流控逻辑.
      */
     public long onStatusMessage(
         final StatusMessageFlyweight flyweight,
@@ -52,6 +71,8 @@ public class MinMulticastFlowControl extends AbstractMinMulticastFlowControl
 
     /**
      * {@inheritDoc}
+     * <p>
+     * 所有 SM 的 SETUP 触发请求都响应(matchesTag=true).
      */
     public void onTriggerSendSetup(
         final StatusMessageFlyweight flyweight,
@@ -63,6 +84,8 @@ public class MinMulticastFlowControl extends AbstractMinMulticastFlowControl
 
     /**
      * {@inheritDoc}
+     * <p>
+     * 所有接收者的 Error 帧都处理, 将其标记为 eosFlagged 后由 onIdle 清理.
      */
     public void onError(final ErrorFlyweight errorFlyweight, final InetSocketAddress receiverAddress, final long timeNs)
     {

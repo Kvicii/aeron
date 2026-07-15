@@ -17,6 +17,11 @@ package io.aeron;
 
 /**
  * Interface for delivery of inactive image notification to a {@link Subscription}.
+ * <p>
+ * {@link Image} 下线通知回调, 与 {@link AvailableImageHandler} 成对: 当某个源(publication 会话)超时或断开,
+ * 其 Image 不再可 poll 时由 conductor 通知订阅方. 常用来做资源清理, 例如释放
+ * {@link FragmentAssembler#freeSessionBuffer(int)} 里为该会话攒的重组缓冲. 在 conductor 线程上执行,
+ * 回调内不得重入 Aeron 客户端.
  */
 @FunctionalInterface
 public interface UnavailableImageHandler

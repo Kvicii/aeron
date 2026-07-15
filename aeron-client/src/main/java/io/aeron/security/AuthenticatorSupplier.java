@@ -19,6 +19,10 @@ import java.util.function.Supplier;
 
 /**
  * Used to supply instances of {@link Authenticator}.
+ * <p>
+ * {@link Authenticator} 的工厂, 在 Archive/Cluster 的 Context 里配置. 用 supplier 而非直接传实例, 是为了让
+ * 系统在启动时按需构造(Authenticator 可能持有跨会话的可变状态, 如已认证 sessionId 表, 见
+ * {@link SimpleAuthenticator}), 也便于把构造时机交给框架. 默认是 {@link DefaultAuthenticatorSupplier}(全放行).
  */
 @FunctionalInterface
 public interface AuthenticatorSupplier extends Supplier<Authenticator>

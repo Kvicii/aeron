@@ -18,6 +18,10 @@ package io.aeron.exceptions;
 /**
  * A means to capture an event of significance that does not require a stack trace, so it can be lighter-weight
  * and take up less space in a {@link org.agrona.concurrent.errors.DistinctErrorLog}.
+ * <p>
+ * 用于记录"值得留痕但无需堆栈"的事件(如超时、断连这类可预期、高频的情况). 覆盖 fillInStackTrace/
+ * getStackTrace 返回空栈: 填充堆栈是构造异常的主要开销, 跳过后既省 CPU 又让它在 DistinctErrorLog 里
+ * 占用更小. 默认 {@link AeronException.Category#WARN}, 语义上更接近"事件计数"而非"崩溃".
  */
 public class AeronEvent extends AeronException
 {

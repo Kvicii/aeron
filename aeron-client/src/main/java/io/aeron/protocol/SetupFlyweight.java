@@ -26,6 +26,16 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
  * <p>
  * <a target="_blank" href="https://github.com/aeron-io/aeron/wiki/Transport-Protocol-Specification#stream-setup">
  *     Stream Setup</a> wiki page.
+ * <p>
+ * SETUP 帧: 建流"名片", 携带接收侧装配 PublicationImage 所需的全部坐标. 发送端在流建立时、以及收到
+ * 带 SEND_SETUP_FLAG 的 SM(接收端讨要)时补发. 头长 40B, 字节布局(小端):
+ * <pre>
+ *   0  frameLength(4)     4 version(1) flags(1) type(2)
+ *   8  termOffset(4)     12 sessionId(4)    16 streamId(4)
+ *   20 initialTermId(4)  24 activeTermId(4) 28 termLength(4) 32 mtuLength(4) 36 ttl(4)
+ * </pre>
+ * initialTermId 是坐标系原点, (activeTermId, termOffset) 是当前发送位置, termLength/mtu 决定缓冲划分
+ * 与分片大小. flags: SEND_RESPONSE_SETUP(0x80) 请对端建响应通道、GROUP(0x40) 组播语义.
  */
 public class SetupFlyweight extends HeaderFlyweight
 {

@@ -28,6 +28,13 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
  * <a target="_blank"
  *    href="https://github.com/aeron-io/aeron/wiki/Transport-Protocol-Specification#data-recovery-via-retransmit-request">
  *    Data Loss Recovery</a> wiki page.
+ * <p>
+ * NAK(否定确认): 接收端发现 term 空洞时发给发送端, 请求重传 [termOffset, termOffset+length) 区间;
+ * 仅 reliable 流使用(非 reliable 流直接 padding 填洞跳过). 头长 28B, 字节布局(小端):
+ * <pre>
+ *   0  frameLength(4)   4 version(1) flags(1) type(2)
+ *   8  sessionId(4)    12 streamId(4)   16 termId(4)   20 termOffset(4)   24 length(4)
+ * </pre>
  */
 // CHECKSTYLE:ON:LineLength
 public class NakFlyweight extends HeaderFlyweight

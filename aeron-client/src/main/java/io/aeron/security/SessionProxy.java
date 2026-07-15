@@ -17,6 +17,14 @@ package io.aeron.security;
 
 /**
  * Representation of a session during the authentication process from the perspective of an {@link Authenticator}.
+ * <p>
+ * 认证过程中会话在 {@link Authenticator} 眼里的代理句柄, 是 Authenticator 回吐决定的唯一出口:
+ * {@link #challenge}(发质询, 转入 CHALLENGED)、{@link #authenticate}(放行, 转入 AUTHENTICATED)、
+ * {@link #reject}(拒绝, 转入 REJECTED)三选一, 对应 ControlSession/ClusterSession 状态机的三条分支.
+ * <p>
+ * 两个约定: 其一, proxy 仅在传入它的那次回调内有效, 不可存起来跨调用使用(底层对象被状态机复用);
+ * 其二, challenge/authenticate 返回 boolean —— true 表示本次已发出, false 表示当前背压发不出、稍后重试,
+ * 故实现要能容忍同一决定被多次尝试(幂等).
  *
  * @see Authenticator
  */

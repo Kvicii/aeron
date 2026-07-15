@@ -17,6 +17,9 @@ package io.aeron;
 
 /**
  * Default factory for mapping log buffers in the client.
+ * <p>
+ * {@link LogBuffersFactory} 的生产默认实现: 直接 new 一个 {@link LogBuffers} 走真实 mmap. 逻辑极薄,
+ * 存在的意义是给 conductor 一个可替换的接缝(测试可注入假工厂).
  */
 class MappedLogBuffersFactory implements LogBuffersFactory
 {

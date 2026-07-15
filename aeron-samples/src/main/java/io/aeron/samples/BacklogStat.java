@@ -49,6 +49,11 @@ import org.agrona.concurrent.status.CountersReader;
  * {@link StreamStat} counters.
  * <p>
  * Each stream managed by the {@link io.aeron.driver.MediaDriver} will be sampled and printed out on {@link System#out}.
+ * <p>
+ * 把发送/接收链路上分散的位置计数器(publisher-limit/pos、sender-pos/limit、receiver-hwm/pos、
+ * subscriber-pos)按 (sessionId, streamId, channel) 聚合成一条流的完整积压视图: publisher 距 sender
+ * 的差是"sender 还要发多少"、sender 到 limit 的差是"发送窗口剩多少"、receiver 到各 subscriber 的差是
+ * "订阅者各自落后多少"。这些计数器全在共享内存里, 本类只做一次性快照读取, 不改变任何状态。
  */
 public class BacklogStat
 {
@@ -82,6 +87,8 @@ public class BacklogStat
      *
      * @return a snapshot of all the backlog information and group by stream.
      */
+    // 遍历一遍所有计数器, 按 typeId 分派到 publisher/sender/receiver/subscriber 四类子状态,
+    // 同一条流(session+stream+channel)的多个计数器合并进同一个 StreamBacklog
     public Map<StreamCompositeKey, StreamBacklog> snapshot()
     {
         final Map<StreamCompositeKey, StreamBacklog> streams = new HashMap<>();

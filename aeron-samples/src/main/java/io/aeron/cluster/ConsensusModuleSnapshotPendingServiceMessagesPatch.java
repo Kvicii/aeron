@@ -48,11 +48,20 @@ import static java.lang.Math.min;
  * The tool will attempt to connect to the running MediaDriver and the Archive of the cluster node.
  * <p>
  * <em>Note: Run the tool only if the cluster is suspended or completely stopped!</em>
+ * <p>
+ * 离线修复工具: 老版本 ConsensusModule 在某些异常场景下, 各 service 的 pendingServiceMessages 状态
+ * (nextServiceSessionId / logServiceSessionId 及其间的 pending 消息队列) 可能与全局 nextSessionId 产生偏差,
+ * 快照里存下的就是错的. 本工具单节点离线修复最新快照: 通过本地 Archive replay 出快照内容(读),
+ * 用 {@link TargetState#compute} 反推出每个 service 理应有的 nextServiceSessionId/logServiceSessionId,
+ * 若与快照实际值不符则重新 replay 一遍并按目标值改写关键字段(写), 录到一个临时 recording,
+ * 再原地截断旧 recording 并用 Archive replicate 把新内容灌回同一个 recordingId(保持 recording 身份不变),
+ * 最后清理临时 recording. 建议只在 leader 上跑一次, 再把修好的快照分发给其余节点.
  */
 public class ConsensusModuleSnapshotPendingServiceMessagesPatch
 {
     static final int SNAPSHOT_REPLAY_STREAM_ID = 103;
     static final int SNAPSHOT_RECORDING_STREAM_ID = 107;
+    // 临时快照录制用的私有 IPC 通道, 只在本工具内部读写, 不与集群正常流量混用
     static final String PATCH_CHANNEL = "aeron:ipc?alias=consensus-module-snapshot-patch|term-length=64m";
     private final String archiveLocalRequestChannel;
     private final int archiveLocalRequestStreamId;
@@ -84,6 +93,8 @@ public class ConsensusModuleSnapshotPendingServiceMessagesPatch
      * @throws ClusterException         if {@code clusterDir} does not contain a recording log or if the log does not
      *                                  contain a valid snapshot.
      */
+    // 主流程: 找最新快照 -> replay 读出当前状态 -> 计算目标状态 -> 若不一致则
+    // (新录制写入修正值 -> 校验长度一致 -> 截断旧 recording -> replicate 新内容回旧 recordingId -> 清理临时 recording)
     public boolean execute(final File clusterDir)
     {
         if (!clusterDir.exists() || !clusterDir.isDirectory())
@@ -203,6 +214,9 @@ public class ConsensusModuleSnapshotPendingServiceMessagesPatch
         }
     }
 
+    // 校验规则: 每个 service 的 next/logServiceSessionId 必须与目标值一致; 若还有 pending 消息挂着,
+    // 其 min/maxClusterSessionId 也必须落在 [logServiceSessionId+1, nextServiceSessionId-1] 区间内;
+    // 此外 service 0(默认 tracker)的值还要与 ConsensusModule 全局状态里存的一致
     private static boolean snapshotIsNotValid(final SnapshotReader snapshotReader, final TargetState[] targetStates)
     {
         for (int i = 0; i < targetStates.length; i++)
@@ -317,6 +331,10 @@ public class ConsensusModuleSnapshotPendingServiceMessagesPatch
             clusterSessionId = logServiceSessionId + 1;
         }
 
+        // 修复算法核心: 目标 nextServiceSessionId 取三者较大值 —— 快照原值、
+        // 已见过的最大 clusterSessionId+1、以及 logServiceSessionId+1+pending消息数(把 pending 队列
+        // 完整地摆进 [logServiceSessionId+1, nextServiceSessionId) 区间所需的最小上界);
+        // 目标 logServiceSessionId 反推得出, 使区间长度恰好等于 pendingServiceMessageCount
         static TargetState[] compute(final int serviceCount, final PendingMessageTrackerState[] states)
         {
             final TargetState[] targetStates = new TargetState[serviceCount];
@@ -343,6 +361,8 @@ public class ConsensusModuleSnapshotPendingServiceMessagesPatch
         int pendingServiceMessageCount;
     }
 
+    // 只读遍历一遍快照, 把每个 service 的 pending 消息数/极值 session id 以及全局状态汇总出来,
+    // 供 TargetState.compute 和 snapshotIsNotValid 使用; 不修改任何内容
     private static final class SnapshotReader implements ConsensusModuleSnapshotListener
     {
         long nextServiceSessionId = Long.MIN_VALUE;
@@ -436,6 +456,8 @@ public class ConsensusModuleSnapshotPendingServiceMessagesPatch
         }
     }
 
+    // 边读边写: 对大多数快照条目原样转发, 只在 ConsensusModuleState/PendingMessage/PendingMessageTracker
+    // 三类条目上就地改写 sessionId 字段(用 tempBuffer 拷贝后经 SBE 编码器局部覆写), 再统一 offer 到新 recording
     private static final class SnapshotWriter implements ConsensusModuleSnapshotListener
     {
         private final ExpandableArrayBuffer tempBuffer = new ExpandableArrayBuffer(1024);

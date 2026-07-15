@@ -25,6 +25,10 @@ import org.agrona.DirectBuffer;
  * in the header plus the body of the frame will have been written at the point of supply.
  * <p>
  * The reserved value can be used for carrying out of band data with message fragments such a checksums or timestamps.
+ * <p>
+ * 数据帧头里 8 字节 reserved value 的供给回调. 在编码一帧的最后一步、写入帧长(提交发送)之前被调用, 此时
+ * 帧头其余字段与 body 都已就位, 因而回调能基于完整帧内容计算(如校验和); 返回值以小端写入 reserved 字段.
+ * 常用于随消息夹带带外数据(checksum / timestamp 等), 接收侧从 {@link io.aeron.logbuffer.Header} 读回.
  */
 @FunctionalInterface
 public interface ReservedValueSupplier

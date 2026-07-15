@@ -20,6 +20,10 @@ import org.agrona.concurrent.status.AtomicCounter;
 
 /**
  * Functional interface that abstracts creation of the counters.
+ * <p>
+ * 抽象计数器的分配来源, 让上层组件不关心 counter 到底建在哪: 既可经 {@link Aeron} 客户端请 driver 在 CnC
+ * 共享内存里分配(进程外 AeronStat 可见), 也可由进程内的 CountersManager 直接分配. key 是可选的机读标识
+ * 数据(用于程序按结构反查), label 是必填的人读标签(显示在监控工具里); keyBuffer 为 null 则不拷贝 key.
  */
 @FunctionalInterface
 public interface CounterProvider

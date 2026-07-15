@@ -20,6 +20,11 @@ package io.aeron.security;
  * <p>
  * Implement this interface to supply credentials for clients. If no credentials are required then the
  * {@link NullCredentialsSupplier} can be used.
+ * <p>
+ * 客户端侧凭证供给, 与服务端的 {@link Authenticator} 隔网对接: {@link #encodedCredentials()} 提供随
+ * Session Connect 一起上送的凭证; 若服务端选择质询, 客户端收到质询数据后回调 {@link #onChallenge}
+ * 据以生成质询应答的凭证. 二者恰好喂给服务端 Authenticator 的 onConnectRequest 与 onChallengeResponse.
+ * 无需认证时用 {@link NullCredentialsSupplier}(两处都返回空数组).
  */
 public interface CredentialsSupplier
 {

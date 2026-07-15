@@ -18,6 +18,10 @@ package io.aeron;
 
 /**
  * Interface for encapsulating the strategy of mapping {@link LogBuffers} at a giving file location.
+ * <p>
+ * 把"如何将 log 文件映射成 {@link LogBuffers}"抽成策略, 让 {@link ClientConductor} 依赖接口而非具体映射方式.
+ * 生产实现是 {@link MappedLogBuffersFactory}(真实 mmap), 测试里则可换成返回内存假缓冲的实现, 从而无需真实
+ * driver 与文件即可单测客户端逻辑.
  */
 interface LogBuffersFactory
 {

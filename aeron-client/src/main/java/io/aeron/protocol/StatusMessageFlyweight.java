@@ -29,6 +29,17 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * <p>
  * <a target="_blank" href="https://github.com/aeron-io/aeron/wiki/Transport-Protocol-Specification#status-messages">
  *     Status Message</a> wiki page.
+ * <p>
+ * SM(状态消息): 接收端周期性回给发送端的"回执", 是流控的核心输入. 头长 36B(+可选 8B gtag):
+ * <pre>
+ *   0  frameLength(4)          4 version(1) flags(1) type(2)
+ *   8  sessionId(4)           12 streamId(4)
+ *   16 consumptionTermId(4)   20 consumptionTermOffset(4)   24 receiverWindow(4)
+ *   28 receiverId(8, 非对齐)  36 gtag(8, 可选)
+ * </pre>
+ * (consumptionTermId, consumptionTermOffset) = 消费位置, receiverWindow = 还能接收多少字节 :
+ * 发送端 senderLimit = 消费位置 + 窗口. flags: SEND_SETUP(0x80) 讨要 SETUP、END_OF_STREAM(0x40) 订阅端离开.
+ * receiverId 落在偏移 28(非 8 字节对齐), 用 getLongUnaligned 逐字节读写; gtag 供 tagged 流控筛选组.
  */
 public class StatusMessageFlyweight extends HeaderFlyweight
 {
@@ -317,6 +328,9 @@ public class StatusMessageFlyweight extends HeaderFlyweight
 
     /**
      * Get long value from a field that is not aligned on an 8 byte boundary.
+     * <p>
+     * receiverId 位于偏移 28、gtag 位于 36, 都不满足 8 字节对齐. 部分平台对非对齐 8 字节访问会崩或变慢,
+     * 故此处按原生字节序逐字节拼装 long, 保证跨平台安全.
      *
      * @param offset of the field to get.
      * @return value of field.

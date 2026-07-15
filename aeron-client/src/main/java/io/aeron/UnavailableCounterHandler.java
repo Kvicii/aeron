@@ -19,6 +19,10 @@ import org.agrona.concurrent.status.CountersReader;
 
 /**
  * Interface for notification of {@link Counter}s being removed via an {@link Aeron} client.
+ * <p>
+ * 计数器下线通知回调, 由 conductor 在收到 driver 的 ON_UNAVAILABLE_COUNTER 时触发; 与
+ * {@link AvailableCounterHandler} 成对, 都在 conductor 线程上执行, 故回调内不得重入 Aeron 客户端
+ * (会死锁/未定义行为). 通过 countersReader 可就地读该 counter 的类型与标签等细节.
  */
 @FunctionalInterface
 public interface UnavailableCounterHandler

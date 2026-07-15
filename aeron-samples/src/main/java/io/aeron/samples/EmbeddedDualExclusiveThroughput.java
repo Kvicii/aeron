@@ -35,6 +35,11 @@ import static org.agrona.SystemUtil.loadPropertiesFiles;
 /**
  * Throughput test with dual {@link ExclusivePublication}s using {@link ExclusivePublication#tryClaim(int, BufferClaim)}
  * for testing two sources into a single {@link Subscription} over UDP transport.
+ * <p>
+ * 演示 MDC(Multi-Destination Cast)手动模式的反向用法: 两个各自独立的 ExclusivePublication
+ * (各带不同 controlEndpoint 和 tag)都把同一个订阅端 CHANNEL 加为 destination, 使两路数据流
+ * 在网络层面各自寻址却能被同一个 Subscription 统一收下、按 sessionId 区分成两个 Image。
+ * 用于压测"多生产者对一订阅者"场景下 driver 的多路复用与背压表现。
  */
 public class EmbeddedDualExclusiveThroughput
 {
@@ -81,6 +86,8 @@ public class EmbeddedDualExclusiveThroughput
             ExclusivePublication publicationOne = aeron.addExclusivePublication(sourceUriOne, STREAM_ID);
             ExclusivePublication publicationTwo = aeron.addExclusivePublication(sourceUriTwo, STREAM_ID))
         {
+            // 各自的 MDC 手动模式发布只声明了 controlEndpoint, 靠 addDestination 显式指向公共接收地址
+            // CHANNEL, 两路才汇合到订阅端; 少了这一步两个 publication 将各自找不到接收者
             publicationOne.addDestination(CHANNEL);
             publicationTwo.addDestination(CHANNEL);
 

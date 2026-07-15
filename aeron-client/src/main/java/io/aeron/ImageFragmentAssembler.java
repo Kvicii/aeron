@@ -30,6 +30,11 @@ import static io.aeron.logbuffer.FrameDescriptor.*;
  * buffer for reassembly before delegation.
  * <p>
  * The {@link Header} passed to the delegate on assembling a message will be that of the last fragment.
+ * <p>
+ * 分片消息重组器(单会话版): 逻辑与 {@link FragmentAssembler} 相同, 但只服务单个 {@link Image}(单一 session),
+ * 故省去 sessionId 到 builder 的哈希表, 只持一个 {@link BufferBuilder}. 当订阅者用 {@link Image#poll} 逐个
+ * 处理某个 Image 时, 这里因为无需查表而更省一层开销. 分片交错只可能发生在多会话间, 单会话内分片天然有序,
+ * 所以单 builder 足够. 非线程安全, 只在轮询该 Image 的线程上调用.
  */
 public class ImageFragmentAssembler implements FragmentHandler
 {
@@ -124,6 +129,7 @@ public class ImageFragmentAssembler implements FragmentHandler
                 .append(buffer, offset, length)
                 .nextTermOffset(header.nextTermOffset());
         }
+        // 连续性校验: reset 后 nextTermOffset 为 NULL_VALUE, 未见 BEGIN 的中段分片必然不命中而落到 else 丢弃
         else if (header.termOffset() == builder.nextTermOffset())
         {
             builder.append(buffer, offset, length);

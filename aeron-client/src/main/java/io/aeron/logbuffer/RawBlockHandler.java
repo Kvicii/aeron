@@ -21,6 +21,12 @@ import java.nio.channels.FileChannel;
 
 /**
  * Function for handling a raw block of fragments from the log that are contained in the underlying file.
+ * <p>
+ * 零拷贝块回调: 与普通 FragmentHandler 拿到内存里的解析结果不同, 本回调直接把底层 log 文件的 {@link FileChannel}
+ * 连同块的文件偏移/长度一起交给消费者, 让它用 transferTo/sendfile 之类把整块字节从文件搬到目的地(socket/另一文件),
+ * 全程不经用户态拷贝、不逐帧解析。典型用户是 Archive 的 RecordingWriter —— 把订阅到的原始块直接落盘录制。
+ * <p>
+ * 块以 {@link io.aeron.logbuffer.FrameDescriptor#FRAME_ALIGNMENT} 对齐, 含帧头在内整块给出, 不会切开半帧。
  */
 @FunctionalInterface
 public interface RawBlockHandler

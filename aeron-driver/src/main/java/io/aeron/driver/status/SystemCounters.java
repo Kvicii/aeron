@@ -22,15 +22,20 @@ import org.agrona.concurrent.status.CountersManager;
 import java.util.EnumMap;
 
 /**
- * Aggregate entry point for managing counters of system status.
+ * 系统级计数器的聚合管理入口.
+ * <p>
+ * Driver 启动时构造此对象, 在 CnC 共享内存中为所有 {@link SystemCounterDescriptor} 枚举值
+ * 一次性分配 AtomicCounter. Driver 内部通过 {@code systemCounters.get(BYTES_SENT).addRelease(n)}
+ * 原子更新计数器值, 外部监控工具通过 mmap 读取同一块内存即可获得实时指标.
  */
 public final class SystemCounters implements AutoCloseable
 {
+    /** descriptor → AtomicCounter 的映射, EnumMap 保证 O(1) 查找. */
     private final EnumMap<SystemCounterDescriptor, AtomicCounter> counterByDescriptorMap =
         new EnumMap<>(SystemCounterDescriptor.class);
 
     /**
-     * Construct the counters for this system.
+     * 遍历所有系统计数器描述符, 在 CountersManager(CnC 共享内存)中分配对应的 AtomicCounter.
      *
      * @param countersManager which will manage the underlying storage.
      */

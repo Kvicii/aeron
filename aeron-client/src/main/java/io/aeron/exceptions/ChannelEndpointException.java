@@ -18,6 +18,9 @@ package io.aeron.exceptions;
 /**
  * Indicates an error occurred when setting up the channel for either a {@link io.aeron.Publication} or
  * {@link io.aeron.Subscription}.
+ * <p>
+ * channel endpoint 建立失败(如端口被占、地址解析失败、socket 缓冲区设置失败)时抛出. 携带该 channel 的
+ * status indicator counter id, 便于从 counters 文件定位是哪个 endpoint 出错.
  */
 public class ChannelEndpointException extends AeronException
 {

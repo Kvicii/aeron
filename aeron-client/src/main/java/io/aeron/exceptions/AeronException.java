@@ -17,6 +17,10 @@ package io.aeron.exceptions;
 
 /**
  * Base Aeron exception for catching all Aeron specific errors.
+ * <p>
+ * Aeron 全部异常的根类, 继承 RuntimeException(unchecked): 契合 fail-fast、hot path 不声明 checked 异常
+ * 的风格. 每个异常带一个 {@link Category}(FATAL/ERROR/WARN)告诉上层如何反应, 并把 category 名作为前缀
+ * 拼进 message(故 {@link RegistrationException} 重建异常时要 strip 掉前缀, 避免层层叠加).
  */
 public class AeronException extends RuntimeException
 {
@@ -24,6 +28,9 @@ public class AeronException extends RuntimeException
 
     /**
      * Category of {@link Exception}.
+     * <p>
+     * 分级决定错误处理器的动作: FATAL 建议立即终止进程以防状态损坏; ERROR 若能定位则纠正, 否则按 FATAL
+     * 处理; WARN 表示已自愈或将自愈, 但应用可能仍需补救. {@link #isFatal(Throwable)} 据此判定.
      */
     public enum Category
     {
@@ -188,6 +195,8 @@ public class AeronException extends RuntimeException
 
     /**
      * Determines if a {@link Throwable} is a {@link AeronException.Category#FATAL} if an {@link AeronException}.
+     * <p>
+     * 错误处理器常用它决定是否终止: 非 {@link AeronException} 或非 FATAL 一律返回 false(视为可继续).
      *
      * @param t throwable to check if fatal.
      * @return true if this is an AeronException with a category set to {@link AeronException.Category#FATAL},

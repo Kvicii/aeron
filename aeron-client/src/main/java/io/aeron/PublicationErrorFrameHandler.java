@@ -19,6 +19,13 @@ import io.aeron.status.PublicationErrorFrame;
 
 /**
  * Interface for handling various error frame messages for publications.
+ * <p>
+ * 发布端错误帧回调. 当远端 receiver 拒绝或作废某个 image(如无效化)时, 会向发布方 driver 回一个 error frame,
+ * 本地 driver 再把它转达给"添加了对应 Publication 的 client"(靠 originalRegistrationId 与错误帧上的
+ * registrationId 匹配定向投递). 与 image 可用性通知一样跑在 client conductor 线程上.
+ * <p>
+ * 注意 {@link io.aeron.status.PublicationErrorFrame} 实例会被复用, 数据仅在回调期内有效; 若要跨线程或
+ * 留存, 必须用其 clone() 复制一份.
  * @since 1.47.0
  */
 public interface PublicationErrorFrameHandler

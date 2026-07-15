@@ -20,6 +20,9 @@ package io.aeron.exceptions;
  * <p>
  * This is likely to occur due to GC or resource starvation where the client conductor thread has not being able to
  * run within the {@code aeron.client.liveness.timeout} property set on the media driver.
+ * <p>
+ * client conductor 线程两次 duty cycle 的间隔超过 liveness 超时(通常因 GC 或 CPU 饥饿), 说明 client 已
+ * 无法及时维护自身状态. FATAL, 应重建 client.
  */
 public class ConductorServiceTimeoutException extends TimeoutException
 {

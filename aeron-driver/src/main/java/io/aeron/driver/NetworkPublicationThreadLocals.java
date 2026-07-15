@@ -25,6 +25,19 @@ import java.nio.ByteBuffer;
 
 import static org.agrona.BitUtil.CACHE_LINE_LENGTH;
 
+/**
+ * {@link NetworkPublication} 发送控制帧用的预分配缓冲三件套: 心跳(空 DATA 帧)、SETUP、RTTM.
+ * <p>
+ * 名字虽叫 ThreadLocals, 实际并非 {@link ThreadLocal}: {@link DriverConductor} 只建一个实例,
+ * 注入给所有 NetworkPublication 共享. 共享而不竞争的前提是单写者——这三块缓冲只会在 Sender 线程上
+ * 被使用(heartbeatMessageCheck / setupMessageCheck / onRttMeasurement 都跑在 Sender duty cycle 里),
+ * 因此无需任何同步, 也永远不给热路径带来分配.
+ * <p>
+ * 布局取舍: 一次性分配 4 个缓存行的对齐 direct buffer, 三种帧头各自独占一个缓存行起点
+ * (slice 出的子缓冲互不跨线), 防伪共享是顺带的, 更主要是保证 UDP 发送时地址对齐.
+ * 帧头模板在构造时预填好版本 / 类型 / flags 等不变字段, 发送时只需改 termId / termOffset /
+ * sessionId 等易变字段, 见 {@link io.aeron.logbuffer.LogBufferDescriptor} 帧头模板的同类思路.
+ */
 final class NetworkPublicationThreadLocals
 {
     private final ByteBuffer heartbeatBuffer;
@@ -52,6 +65,7 @@ final class NetworkPublicationThreadLocals
         rttMeasurementBuffer = byteBuffer.slice();
         rttMeasurementHeader = new RttMeasurementFlyweight(rttMeasurementBuffer);
 
+        // 心跳帧模板: frameLength=0 的 32 字节 DATA 头, 接收端据此识别心跳(见 DataHeaderFlyweight 心跳判据)
         dataHeader
             .version(HeaderFlyweight.CURRENT_VERSION)
             .flags((byte)DataHeaderFlyweight.BEGIN_AND_END_FLAGS)

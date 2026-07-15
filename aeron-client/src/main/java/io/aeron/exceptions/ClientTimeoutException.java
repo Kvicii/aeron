@@ -20,6 +20,9 @@ package io.aeron.exceptions;
  * <p>
  * This is likely to happen as a result of a GC pause that is longer than the {@code aeron.client.liveness.timeout}
  * setting.
+ * <p>
+ * driver 侧判定本 client 心跳超时后主动断开这条连接. 归为 FATAL: client 已被 driver 视为失联, 无法再
+ * 收发, 应用应重建 Aeron 实例.
  */
 public class ClientTimeoutException extends TimeoutException
 {

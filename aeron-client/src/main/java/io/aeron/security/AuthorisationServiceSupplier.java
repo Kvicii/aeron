@@ -19,6 +19,9 @@ import java.util.function.Supplier;
 
 /**
  * Used to supply instances of {@link AuthorisationService}.
+ * <p>
+ * {@link AuthorisationService} 的工厂, 与 {@link AuthenticatorSupplier} 同理: 认证解决"你是谁", 授权解决
+ * "你能做什么", 二者独立配置于 Archive/Cluster 的 Context, 各由一个 supplier 提供实例.
  */
 @FunctionalInterface
 public interface AuthorisationServiceSupplier extends Supplier<AuthorisationService>
