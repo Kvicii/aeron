@@ -444,14 +444,6 @@ final class ConsensusModuleAgent
 
                     workCount += slowTickWorkCount;
                     slowTickDeadlineNs = slowTickWorkCount > 0 ? nowNs + 1 : nowNs + SLOW_TICK_INTERVAL_NS;
-
-                    // slowTickWork may have parked the node inline (NodeControl.INACTIVE, serviceCount == 0):
-                    // publications are closed by then, so abandon the cycle rather than drive the extension
-                    // and consensus pipeline against a torn-down node after inactive() has been called.
-                    if (isNodeDeactivating && ConsensusModule.State.QUITTING == state && quitServiceAcked)
-                    {
-                        return workCount;
-                    }
                 }
 
                 workCount += consensusAdapter.poll();
@@ -2750,9 +2742,7 @@ final class ConsensusModuleAgent
                 isNodeDeactivating = true;
                 if (serviceCount > 0)
                 {
-                    // appendPosition is nulled by onUnavailableCounter while still LEADER/ACTIVE, so it must be
-                    // null-checked here like every other read of it in this class.
-                    final long logPosition = Cluster.Role.LEADER == role && null != appendPosition ?
+                    final long logPosition = Cluster.Role.LEADER == role ?
                         appendPosition.get() : logAdapter.position();
                     serviceProxy.requestServiceAck(logPosition);
                 }
@@ -2771,16 +2761,6 @@ final class ConsensusModuleAgent
         else if (NodeControl.ToggleState.REACTIVE == toggleState && null != consensusModuleExtension)
         {
             return reactivateNode();
-        }
-        else if (NodeControl.ToggleState.INACTIVE == toggleState || NodeControl.ToggleState.REACTIVE == toggleState)
-        {
-            // Extension-only toggles. Reset so the counter does not stay non-NEUTRAL and block all subsequent
-            // node-control operations, but report it: NodeControl prints success as soon as the CAS lands, so
-            // without this an operator would believe the node had been drained when nothing happened.
-            ctx.countedErrorHandler().onError(new ClusterEvent(
-                "NodeControl." + toggleState + " ignored: no ConsensusModuleExtension is configured"));
-            NodeControl.ToggleState.reset(nodeControlToggle);
-            return 1;
         }
 
         return 0;

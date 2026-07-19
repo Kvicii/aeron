@@ -34,9 +34,9 @@ import static io.aeron.protocol.DataHeaderFlyweight.HEADER_LENGTH;
 /**
  * <b>【LogAdapter - Follower 日志消费端】</b>
  *
- * <p>LogAdapter 是 Aeron Cluster 中 Follower 节点消费 Raft 日志流的核心组件. 
- * 它订阅来自 Leader 的日志 Publication(通过 {@link Image#boundedControlledPoll}), 
- * 将每个日志帧反序列化后回调 {@link ConsensusModuleAgent} 的对应处理方法. 
+ * <p>LogAdapter 是 Aeron Cluster 中 Follower 节点消费 Raft 日志流的核心组件.
+ * 它订阅来自 Leader 的日志 Publication(通过 {@link Image#boundedControlledPoll}),
+ * 将每个日志帧反序列化后回调 {@link ConsensusModuleAgent} 的对应处理方法.
  *
  * <p><b>消费路径: </b>
  * <pre>
@@ -48,7 +48,7 @@ import static io.aeron.protocol.DataHeaderFlyweight.HEADER_LENGTH;
  *         ▼
  *   LogAdapter.onFragment()
  *         ├─ 分片重组(BEGIN/MID/END Fragment)
- *         └─ onMessage() → 按 SBE templateId 分发: 
+ *         └─ onMessage() → 按 SBE templateId 分发:
  *               ├─ SessionMessage    → onReplaySessionMessage()
  *               ├─ SessionOpen       → onReplaySessionOpen()
  *               ├─ SessionClose      → onReplaySessionClose()
@@ -58,7 +58,7 @@ import static io.aeron.protocol.DataHeaderFlyweight.HEADER_LENGTH;
  * </pre>
  *
  * <p><b>boundedPoll 的作用</b>: poll 只推进到 {@code commitPosition}, 确保 Follower
- * 不会消费尚未提交(未被多数派确认)的日志条目, 保证线性一致性. 
+ * 不会消费尚未提交(未被多数派确认)的日志条目, 保证线性一致性.
  */
 final class LogAdapter implements ControlledFragmentHandler
 {
@@ -123,10 +123,13 @@ final class LogAdapter implements ControlledFragmentHandler
     }
 
     /**
-     * 有界轮询日志流, 消费不超过 {@code boundPosition} 的帧. 
+     * 有界轮询日志流, 消费不超过 {@code boundPosition} 的帧.
      *
-     * <p>boundPosition 通常为当前 commitPosition, 确保 Follower 只处理已提交的日志条目. 
-     * 这是 Raft 安全性保证的关键: Follower 不能将未提交的日志应用到状态机. 
+     * <p>boundPosition 通常为当前 commitPosition, 确保 Follower 只处理已提交的日志条目.
+     * 这是 Raft 安全性保证的关键: Follower 不能将未提交的日志应用到状态机.
+     *
+     * @param boundPosition 本次轮询的位置上界, 消费不会越过它.
+     * @return 本次消费的帧数; 尚未绑定 image 时为 0.
      */
     int poll(final long boundPosition)
     {

@@ -53,15 +53,15 @@ import static org.agrona.BitUtil.align;
  * <p><b>【RecordingWriter 磁盘写入原理】</b>
  * <ul>
  *   <li>实现 {@link io.aeron.logbuffer.BlockHandler}, 作为 {@link io.aeron.Image#blockPoll} 的回调接收方. </li>
- *   <li>录制数据按 segment 分段存储: 每个 segment 文件固定大小(segmentLength, 默认 = termLength × 8), 
+ *   <li>录制数据按 segment 分段存储: 每个 segment 文件固定大小(segmentLength, 默认 = termLength × 8),
  *       文件名格式: {recordingId}-{segmentBasePosition}.rec. </li>
- *   <li>写入时直接使用 LogBuffer 的 ByteBuffer(零拷贝: 共享内存 → FileChannel), 
+ *   <li>写入时直接使用 LogBuffer 的 ByteBuffer(零拷贝: 共享内存 → FileChannel),
  *       若启用 checksum 则先拷贝到 checksumBuffer 计算校验和再写入. </li>
  *   <li>segment 写满后自动滚动到下一个文件(onFileRollOver). </li>
  *   <li>forceWrites / forceMetadata 控制 fsync 级别: 0=不刷、1=数据刷、2=数据+元数据刷. </li>
  * </ul>
  *
- * <p>Segment 文件位置计算: 
+ * <p>Segment 文件位置计算:
  * <pre>
  *   segmentBasePosition = floor(startPosition / segmentLength) * segmentLength
  *   segmentOffset       = joinPosition - segmentBasePosition
@@ -121,11 +121,10 @@ final class RecordingWriter implements BlockHandler, AutoCloseable
 
     /**
      * {@inheritDoc}
-     */
-    /**
-     * {@link io.aeron.Image#blockPoll} 的回调, 每次收到一批连续帧数据时触发. 
+     * <p>
+     * {@link io.aeron.Image#blockPoll} 的回调, 每次收到一批连续帧数据时触发.
      *
-     * <p>写入步骤: 
+     * <p>写入步骤:
      * <ol>
      *   <li>判断是否为 Padding 帧: Padding 帧只写帧头(HEADER_LENGTH), 跳过 payload. </li>
      *   <li>无 checksum: 直接使用 LogBuffer 的底层 ByteBuffer 写入 FileChannel(零拷贝). </li>
@@ -138,6 +137,8 @@ final class RecordingWriter implements BlockHandler, AutoCloseable
      * @param termBuffer 包含帧数据的 Term 缓冲区
      * @param termOffset 本次块在 termBuffer 中的起始偏移
      * @param length     本次块的字节数(含所有帧, 已对齐)
+     * @param sessionId  本次块所属 Image 的 session id
+     * @param termId     本次块所属的 term id
      */
     public void onBlock(
         final DirectBuffer termBuffer, final int termOffset, final int length, final int sessionId, final int termId)
