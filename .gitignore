@@ -78,5 +78,7 @@ hs_err_pid*
 /aeron-cluster/aeron-cluster/
 
 aeron-samples/scripts/cluster/logs/
+.mcp.json
 .claude/
 .worktrees/
+.codex/
