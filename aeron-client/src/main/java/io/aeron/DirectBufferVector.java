@@ -27,7 +27,7 @@ import java.util.Arrays;
  * <p>
  * 主要应用场景:
  * <ul>
- *   <li>{@link Publication#offer(DirectBuffer, int, int, DirectBufferVector[], DirectBufferVector[], io.aeron.logbuffer.ReservedValueSupplier)}
+ *   <li>{@link Publication#offer(DirectBufferVector[], ReservedValueSupplier)}
  *       的 vectored 重载: 把分散在多个 buffer 中的字节作为单条逻辑消息一次性发布出去,
  *       无需在调用方先拷贝合并成一个连续缓冲区: 零拷贝地组装消息. </li>
  *   <li>典型用法: 消息头存放在一个常驻 buffer, 业务负载存放在另一个 buffer,

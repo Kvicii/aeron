@@ -32,7 +32,8 @@ import static org.agrona.BitUtil.*;
  * wiki page.
  * <p>
  * name-resolution 帧(type=0x07, HDR_TYPE_RES)里的一条变长条目 —— 一个解析帧把多条 entry 背靠背紧密打包.
- * 服务于 {@link io.aeron.driver.DriverNameResolver}: Aeron 去中心化的名字解析 / 邻居 gossip 协议(类 DNS
+ * 服务于 {@code io.aeron.driver.DriverNameResolver}(位于 aeron-driver, 本模块不可 link):
+ * Aeron 去中心化的名字解析 / 邻居 gossip 协议(类 DNS
  * 但无中心服务器). 每个 driver 周期性广播描述自身的 SELF 条目(name -> ip:port)并转发已知邻居条目, 收方
  * DriverNameResolverCache 按 age 缓存并老化, 从而全网最终一致地互相发现.
  * <p>
