@@ -18,9 +18,9 @@ package io.aeron.cluster;
 import io.aeron.Aeron;
 import io.aeron.archive.client.AeronArchive;
 import io.aeron.security.AuthorisationService;
-
 import org.agrona.concurrent.IdleStrategy;
 
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -124,4 +124,34 @@ public interface ConsensusModuleControl
      * @return cluster member for this node.
      */
     ClusterMember clusterMember();
+
+    /**
+     * The current cluster members.
+     *
+     * @return cluster members.
+     */
+    default ClusterMember[] members()
+    {
+        throw new UnsupportedOperationException("cluster members are not available");
+    }
+
+    /**
+     * Iterate over the current client sessions.
+     *
+     * @return current client sessions.
+     */
+    default Iterable<? extends ClusterClientSession> clientSessions()
+    {
+        return Collections.emptyList();
+    }
+
+    /**
+     * The current consensus state.
+     *
+     * @return current consensus state.
+     */
+    default ConsensusModule.State state()
+    {
+        throw new UnsupportedOperationException("consensus state is not available");
+    }
 }

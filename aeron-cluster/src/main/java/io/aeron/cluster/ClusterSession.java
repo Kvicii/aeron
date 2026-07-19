@@ -125,6 +125,11 @@ final class ClusterSession implements ClusterClientSession
         return responsePublication;
     }
 
+    boolean hasResponsePublication()
+    {
+        return responsePublication != null || NULL_VALUE != responsePublicationId;
+    }
+
     public long timeOfLastActivityNs()
     {
         return timeOfLastActivityNs;
@@ -540,7 +545,7 @@ final class ClusterSession implements ClusterClientSession
         {
             throw new ClusterException(
                 "encoded principal max length " + MAX_ENCODED_PRINCIPAL_LENGTH +
-                " exceeded: length=" + encodedPrincipal.length);
+                    " exceeded: length=" + encodedPrincipal.length);
         }
     }
 

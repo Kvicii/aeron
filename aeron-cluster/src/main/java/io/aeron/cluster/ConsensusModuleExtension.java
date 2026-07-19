@@ -15,6 +15,7 @@
  */
 package io.aeron.cluster;
 
+import io.aeron.Aeron;
 import io.aeron.ExclusivePublication;
 import io.aeron.Image;
 import io.aeron.Publication;
@@ -60,20 +61,44 @@ public interface ConsensusModuleExtension extends AutoCloseable
     int doWork(long nowNs);
 
     /**
+     * The schema id this extension handles for consensus/ingress extension messages. Messages whose schema id
+     * matches are routed to {@link #onConsensusExtensionMessage} / {@link #onIngressExtensionMessage}.
+     *
+     * <p>hpm-framework compatibility: retained on the fork SPI after upstream removed it in 1.52.0, because the
+     * internal {@code ConsensusAdapter}  dispatches custom consensus-channel schemas via this method.
+     *
+     * @return the schema id this extension handles.
+     */
+    default int supportedSchemaId()
+    {
+        return Aeron.NULL_VALUE;
+    }
+
+    /**
      * Similar to {@link #doWork(long)}, but executed less frequently.
+     * <p>Default no-op so extensions that only implement {@link #doWork(long)} (e.g. hpm-framework) need not
+     * override.
      *
      * @param nowNs is cluster time in nanoseconds.
      * @return 0 to indicate no work was currently available, a positive value otherwise.
      */
-    int slowTickWork(long nowNs);
+    default int slowTickWork(final long nowNs)
+    {
+        return 0;
+    }
 
     /**
      * Similar to {@link #doWork(long)}, but executed only when there's no election in progress.
+     * <p>Default no-op so extensions that only implement {@link #doWork(long)} (e.g. hpm-framework) need not
+     * override.
      *
      * @param nowNs is cluster time in nanoseconds.
      * @return 0 to indicate no work was currently available, a positive value otherwise.
      */
-    int consensusWork(long nowNs);
+    default int consensusWork(final long nowNs)
+    {
+        return 0;
+    }
 
     /**
      * Cluster election is complete and new publication is added for the leadership term. If the node is a follower
@@ -157,8 +182,8 @@ public interface ConsensusModuleExtension extends AutoCloseable
     /**
      * Callback indicating a cluster session has closed.
      *
-     * @param clusterSessionId  of the opened session which is unique and not reused.
-     * @param closeReason       reason to closing session
+     * @param clusterSessionId of the opened session which is unique and not reused.
+     * @param closeReason      reason for closing the session.
      */
     void onSessionClosed(long clusterSessionId, CloseReason closeReason);
 
@@ -178,4 +203,63 @@ public interface ConsensusModuleExtension extends AutoCloseable
      * @param snapshotPublication to which the state should be recorded.
      */
     void onTakeSnapshot(ExclusivePublication snapshotPublication);
+
+    /**
+     * Callback for handling consensus extension messages.
+     *
+     * @param actingBlockLength acting block length.
+     * @param templateId        the message template id (already parsed from header).
+     * @param schemaId          the schema id.
+     * @param actingVersion     acting version from header.
+     * @param buffer            containing the data.
+     * @param offset            at which the data begins.
+     * @param length            of the data in bytes.
+     * @param header            representing the metadata for the data.
+     */
+    default void onConsensusExtensionMessage(
+        final int actingBlockLength,
+        final int templateId,
+        final int schemaId,
+        final int actingVersion,
+        final DirectBuffer buffer,
+        final int offset,
+        final int length,
+        final Header header)
+    {
+    }
+
+    /**
+     * node active and join cluster.
+     */
+    default void active()
+    {
+    }
+
+    /**
+     * node inactive and quit cluster.
+     */
+    default void inactive()
+    {
+    }
+
+    /**
+     * Handle an ingress session message that arrived while the node is quitting the cluster.
+     *
+     * @param leadershipTermId leadershipTermId.
+     * @param clusterSessionId clusterSessionId.
+     * @param buffer           request buffer.
+     * @param offset           offset.
+     * @param length           length.
+     * @return action.
+     */
+    default ControlledFragmentHandler.Action onFailSessionMessage(
+        final long leadershipTermId,
+        final long clusterSessionId,
+        final DirectBuffer buffer,
+        final int offset,
+        final int length
+    )
+    {
+        return ControlledFragmentHandler.Action.CONTINUE;
+    }
 }

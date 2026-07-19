@@ -15,12 +15,16 @@
  */
 package io.aeron.cluster.service;
 
-import io.aeron.*;
+import io.aeron.Aeron;
+import io.aeron.DirectBufferVector;
+import io.aeron.Publication;
 import io.aeron.cluster.client.ClusterException;
 import io.aeron.exceptions.AeronException;
 import io.aeron.exceptions.RegistrationException;
 import io.aeron.logbuffer.BufferClaim;
-import org.agrona.*;
+import org.agrona.CloseHelper;
+import org.agrona.DirectBuffer;
+import org.agrona.ErrorHandler;
 
 import java.util.Arrays;
 
@@ -96,6 +100,11 @@ final class ContainerClientSession implements ClientSession
     public long tryClaim(final int length, final BufferClaim bufferClaim)
     {
         return clusteredServiceAgent.tryClaim(id, responsePublication, length, bufferClaim);
+    }
+
+    public Publication responsePublication()
+    {
+        return responsePublication;
     }
 
     void connect(final Aeron aeron)

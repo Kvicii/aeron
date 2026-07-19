@@ -169,10 +169,11 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
     private Role role = Role.FOLLOWER;
     private TimeUnit timeUnit = null;
     private long requestedAckPosition = NULL_POSITION;
+    private boolean isEgressReady = false;
 
     ClusteredServiceAgent(final ClusteredServiceContainer.Context ctx)
     {
-        logAdapter = new BoundedLogAdapter(this, ctx.logFragmentLimit());
+        logAdapter = new BoundedLogAdapter(this, ctx.logFragmentLimit(), ctx.extensionSchemaId());
         this.ctx = ctx;
 
         markFile = ctx.clusterMarkFile();
@@ -523,7 +524,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         final ContainerClientSession session = new ContainerClientSession(
             clusterSessionId, responseStreamId, responseChannel, encodedPrincipal, this);
 
-        if (Role.LEADER == role && ctx.isRespondingService())
+        if (isEgressReady && ctx.isRespondingService())
         {
             session.connect(aeron);
         }
@@ -547,7 +548,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         {
             ctx.countedErrorHandler().onError(new ClusterEvent(
                 "unknown session close: clusterSessionId=" + clusterSessionId + " closeReason=" + closeReason +
-                " leadershipTermId=" + leadershipTermId + " logPosition=" + logPosition));
+                    " leadershipTermId=" + leadershipTermId + " logPosition=" + logPosition));
         }
         else
         {
@@ -591,7 +592,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         {
             ctx.countedErrorHandler().onError(new ClusterException(
                 "incompatible version: " + SemanticVersion.toString(ctx.appVersion()) +
-                " log=" + SemanticVersion.toString(appVersion)));
+                    " log=" + SemanticVersion.toString(appVersion)));
             throw new AgentTerminationException();
         }
 
@@ -661,9 +662,9 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         final int offset,
         final int length)
     {
-        checkForValidInvocation();
+        checkForValidClientSessionInvocation();
 
-        if (Cluster.Role.LEADER != role)
+        if (!isEgressReady)
         {
             return ClientSession.MOCKED_OFFER;
         }
@@ -682,9 +683,9 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
 
     long offer(final long clusterSessionId, final Publication publication, final DirectBufferVector[] vectors)
     {
-        checkForValidInvocation();
+        checkForValidClientSessionInvocation();
 
-        if (Cluster.Role.LEADER != role)
+        if (!isEgressReady)
         {
             return ClientSession.MOCKED_OFFER;
         }
@@ -709,9 +710,9 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         final int length,
         final BufferClaim bufferClaim)
     {
-        checkForValidInvocation();
+        checkForValidClientSessionInvocation();
 
-        if (Cluster.Role.LEADER != role)
+        if (!isEgressReady)
         {
             final int maxPayloadLength = headerBuffer.capacity() - SESSION_HEADER_LENGTH;
             if (length > maxPayloadLength)
@@ -828,6 +829,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
     {
         logPosition = Math.max(logAdapter.image().position(), logPosition);
         CloseHelper.close(ctx.countedErrorHandler(), logAdapter);
+        isEgressReady = false;
         disconnectEgress(ctx.countedErrorHandler());
         role(Role.FOLLOWER);
     }
@@ -840,9 +842,26 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         }
     }
 
+    /**
+     * Advance the service log position past an extension-schema log record that the service skipped, so that a
+     * requested service ack positioned beyond the last core-schema message can still be reached.
+     * <p>
+     * Unlike the core-schema handlers this does not advance {@code clusterTime}: the timestamp lives inside a
+     * schema the service cannot decode, so {@link Cluster#time()} stays at the last core-schema message while
+     * the log position moves on.
+     *
+     * @param logPosition at the end of the skipped record.
+     */
+    void onSkippedExtensionMessage(final long logPosition)
+    {
+        this.logPosition = logPosition;
+    }
+
     private void joinActiveLog(final ActiveLogEvent activeLog)
     {
-        if (Role.LEADER != activeLog.role)
+        isEgressReady = Role.LEADER == activeLog.role ||
+            (ctx.respondOnFollowers() && Long.MAX_VALUE == activeLog.maxLogPosition);
+        if (!isEgressReady)
         {
             disconnectEgress(ctx.countedErrorHandler());
         }
@@ -888,19 +907,16 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         memberId = activeLog.memberId;
         markFile.memberId(memberId);
 
-        if (Role.LEADER == activeLog.role)
+        for (int i = 0, size = sessions.size(); i < size; i++)
         {
-            for (int i = 0, size = sessions.size(); i < size; i++)
+            final ContainerClientSession session = sessions.get(i);
+
+            if (ctx.isRespondingService() && isEgressReady && !activeLog.isStartup)
             {
-                final ContainerClientSession session = sessions.get(i);
-
-                if (ctx.isRespondingService() && !activeLog.isStartup)
-                {
-                    session.connect(aeron);
-                }
-
-                session.resetClosing();
+                session.connect(aeron);
             }
+
+            session.resetClosing();
         }
 
         role(activeLog.role);
@@ -977,7 +993,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         {
             throw new ClusterException(
                 "incompatible app version: " + SemanticVersion.toString(ctx.appVersion()) +
-                " snapshot=" + SemanticVersion.toString(appVersion));
+                    " snapshot=" + SemanticVersion.toString(appVersion));
         }
 
         timeUnit = snapshotLoader.timeUnit();
@@ -1182,7 +1198,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
             {
                 ctx.countedErrorHandler().onError(new ClusterEvent(
                     "invalid ack request: logPosition=" + logPosition +
-                    " > requestedAckPosition=" + requestedAckPosition));
+                        " > requestedAckPosition=" + requestedAckPosition));
             }
 
             final long id = ackId++;
@@ -1242,6 +1258,16 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
             throw new ClusterException(
                 "sending messages or scheduling timers is not allowed from " + lifecycleName(activeLifecycleCallback));
         }
+    }
+
+    private void checkForValidClientSessionInvocation()
+    {
+        if (LIFECYCLE_CALLBACK_DO_BACKGROUND_WORK == activeLifecycleCallback &&
+            ctx.allowClientSessionResponsesFromBackgroundWork())
+        {
+            return;
+        }
+        checkForValidInvocation();
     }
 
     private void abort()

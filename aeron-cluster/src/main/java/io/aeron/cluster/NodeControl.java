@@ -57,7 +57,13 @@ public final class NodeControl
         /**
          * Validate that the snapshot in the recording log have associated recordings.
          */
-        VALIDATE_RECORDING_LOG(3);
+        VALIDATE_RECORDING_LOG(3),
+
+        /**
+         * Trigger reactive (hpm-framework). Ordinal 4: upstream 1.52.x took ordinal 3 for VALIDATE_RECORDING_LOG,
+         * so the fork's REACTIVE moved to 4. Referenced by name, so the shift is transparent to callers.
+         */
+        REACTIVE(4);
 
         private final int code;
 

@@ -109,9 +109,9 @@ import static io.aeron.cluster.ConsensusModule.Configuration.CONSENSUS_MODULE_ER
 import static io.aeron.cluster.ConsensusModule.Configuration.CONSENSUS_MODULE_STATE_TYPE_ID;
 import static io.aeron.cluster.ConsensusModule.Configuration.CONTROL_TOGGLE_TYPE_ID;
 import static io.aeron.cluster.ConsensusModule.Configuration.ELECTION_STATE_TYPE_ID;
-import static io.aeron.cluster.service.ClusteredServiceContainer.Configuration.MAX_SERVICE_COUNT;
 import static io.aeron.cluster.ConsensusModule.Configuration.SERVICE_ID;
 import static io.aeron.cluster.ConsensusModule.Configuration.SNAPSHOT_COUNTER_TYPE_ID;
+import static io.aeron.cluster.service.ClusteredServiceContainer.Configuration.MAX_SERVICE_COUNT;
 import static java.lang.Boolean.parseBoolean;
 import static org.agrona.BitUtil.findNextPositivePowerOfTwo;
 import static org.agrona.SystemUtil.getDurationInNanos;
@@ -1765,7 +1765,7 @@ public final class ConsensusModule implements AutoCloseable
             {
                 throw new ClusterException(
                     "startupCanvassTimeoutNs=" + startupCanvassTimeoutNs +
-                    " must be a multiple of leaderHeartbeatTimeoutNs=" + leaderHeartbeatTimeoutNs);
+                        " must be a multiple of leaderHeartbeatTimeoutNs=" + leaderHeartbeatTimeoutNs);
             }
 
             if (null == clusterClock)
@@ -2079,11 +2079,11 @@ public final class ConsensusModule implements AutoCloseable
                 .ownsAeronClient(false)
                 .lock(NoOpLock.INSTANCE)
                 .controlRequestChannel(addAliasIfAbsent(
-                archiveContext.controlRequestChannel(),
-                "cm-archive-ctrl-req-cluster-" + clusterId + "-member-" + clusterMemberId))
+                    archiveContext.controlRequestChannel(),
+                    "cm-archive-ctrl-req-cluster-" + clusterId + "-member-" + clusterMemberId))
                 .controlResponseChannel(addAliasIfAbsent(
-                archiveContext.controlResponseChannel(),
-                "cm-archive-ctrl-resp-cluster-" + clusterId + "-member-" + clusterMemberId))
+                    archiveContext.controlResponseChannel(),
+                    "cm-archive-ctrl-resp-cluster-" + clusterId + "-member-" + clusterMemberId))
                 .clientName(agentRoleName);
 
             if (null == terminationHook)
@@ -2124,11 +2124,9 @@ public final class ConsensusModule implements AutoCloseable
                 consensusModuleExtension = Configuration.newConsensusModuleExtension();
             }
 
-            if (null != consensusModuleExtension && 0 != serviceCount)
-            {
-                throw new ClusterException("service count must be zero when ConsensusModuleExtension is enabled");
-            }
-            else if (null == consensusModuleExtension && 0 == serviceCount)
+            // hpm-framework runs an extension alongside clustered services. Zero services without an extension
+            // remains invalid because there would be no component to consume the cluster log.
+            if (null == consensusModuleExtension && 0 == serviceCount)
             {
                 throw new ClusterException("zero services are only supported when ConsensusModuleExtension is enabled");
             }

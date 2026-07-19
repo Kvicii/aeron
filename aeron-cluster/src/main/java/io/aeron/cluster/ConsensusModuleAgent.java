@@ -205,6 +205,9 @@ final class ConsensusModuleAgent
     private RecordingLogValidator recordingLogValidator = null;
     private String localLogChannel;
     private Subscription extensionLeaderSubscription = null;
+    private boolean quitServiceAcked = false;
+    private boolean isNodeDeactivating = false;
+    private boolean isReactivating = false;
 
     ConsensusModuleAgent(final ConsensusModule.Context ctx)
     {
@@ -254,7 +257,8 @@ final class ConsensusModuleAgent
         }
 
         consensusAdapter = new ConsensusAdapter(
-            aeron.addSubscription(consensusUri.toString(), ctx.consensusStreamId()), this);
+            aeron.addSubscription(consensusUri.toString(), ctx.consensusStreamId()), this,
+            ctx.consensusModuleExtension());
 
         ingressAdapter = new IngressAdapter(ctx.ingressFragmentLimit(), this);
         logAdapter = new LogAdapter(this, ctx.logFragmentLimit());
@@ -397,28 +401,74 @@ final class ConsensusModuleAgent
 
         try
         {
-            if (nowNs >= slowTickDeadlineNs)
+            if (isNodeDeactivating && state == ConsensusModule.State.QUITTING && quitServiceAcked)
             {
-                final int slowTickWorkCount = slowTickWork(nowNs);
+                final NodeControl.ToggleState nodeControlState = NodeControl.ToggleState.get(nodeControlToggle);
+                if (NodeControl.ToggleState.REACTIVE == nodeControlState)
+                {
+                    return reactivateNode();
+                }
+                else if (NodeControl.ToggleState.INACTIVE == nodeControlState)
+                {
+                    workCount += checkNodeControlToggle();
+                }
 
-                workCount += slowTickWorkCount;
-                slowTickDeadlineNs = slowTickWorkCount > 0 ? nowNs + 1 : nowNs + SLOW_TICK_INTERVAL_NS;
-            }
+                if (nowNs >= slowTickDeadlineNs)
+                {
+                    workCount += aeronClientInvoker.invoke();
+                    slowTickDeadlineNs = nowNs + SLOW_TICK_INTERVAL_NS;
+                    if (aeron.isClosed())
+                    {
+                        throw new AgentTerminationException("unexpected Aeron close");
+                    }
 
-            workCount += consensusAdapter.poll();
-
-            if (null != election)
-            {
-                workCount += election.doWork(nowNs);
+                    // keep the mark file live and the archive control session polled while parked, otherwise
+                    // monitoring reports the node dead and the archive client is stale on REACTIVE recovery.
+                    // Note: polling also makes a parked node self-terminate if the local archive dies
+                    // (pollArchiveEvents -> unexpectedTermination); that is intended, as a node without an
+                    // archive cannot reactivate, but it means "parked" is not a fully inert state.
+                    if (nowNs >= markFileUpdateDeadlineNs)
+                    {
+                        markFileUpdateDeadlineNs = nowNs + MARK_FILE_UPDATE_INTERVAL_NS;
+                        markFile.updateActivityTimestamp(clusterClock.timeMillis());
+                    }
+                    workCount += pollArchiveEvents();
+                }
+                workCount += ingressAdapter.poll();
             }
             else
             {
-                workCount += consensusWork(timestamp, nowNs);
-            }
+                if (nowNs >= slowTickDeadlineNs)
+                {
+                    final int slowTickWorkCount = slowTickWork(nowNs);
 
-            if (null != consensusModuleExtension)
-            {
-                workCount += consensusModuleExtension.doWork(nowNs);
+                    workCount += slowTickWorkCount;
+                    slowTickDeadlineNs = slowTickWorkCount > 0 ? nowNs + 1 : nowNs + SLOW_TICK_INTERVAL_NS;
+
+                    // slowTickWork may have parked the node inline (NodeControl.INACTIVE, serviceCount == 0):
+                    // publications are closed by then, so abandon the cycle rather than drive the extension
+                    // and consensus pipeline against a torn-down node after inactive() has been called.
+                    if (isNodeDeactivating && ConsensusModule.State.QUITTING == state && quitServiceAcked)
+                    {
+                        return workCount;
+                    }
+                }
+
+                workCount += consensusAdapter.poll();
+
+                if (null != election)
+                {
+                    workCount += election.doWork(nowNs);
+                }
+                else
+                {
+                    workCount += consensusWork(timestamp, nowNs);
+                }
+
+                if (null != consensusModuleExtension)
+                {
+                    workCount += consensusModuleExtension.doWork(nowNs);
+                }
             }
         }
         catch (final AgentTerminationException ex)
@@ -584,6 +634,18 @@ final class ConsensusModuleAgent
         return thisMember;
     }
 
+    @Override
+    public ClusterMember[] members()
+    {
+        return activeMembers;
+    }
+
+    @Override
+    public Iterable<? extends ClusterClientSession> clientSessions()
+    {
+        return sessionManager.findAll();
+    }
+
     public void onLoadBeginSnapshot(
         final int appVersion, final TimeUnit timeUnit, final DirectBuffer buffer, final int offset, final int length)
     {
@@ -591,7 +653,7 @@ final class ConsensusModuleAgent
         {
             throw new ClusterException(
                 "incompatible version: " + SemanticVersion.toString(ctx.appVersion()) +
-                " snapshot=" + SemanticVersion.toString(appVersion),
+                    " snapshot=" + SemanticVersion.toString(appVersion),
                 AeronException.Category.FATAL);
         }
 
@@ -1087,15 +1149,15 @@ final class ConsensusModuleAgent
             enterElection(
                 false,
                 "unexpected commit position from new leader - " +
-                " memberId=" + memberId +
-                " this.leadershipTermId=" + this.leadershipTermId +
-                " this.leaderMemberId=" + leaderMember.id() +
-                " this.commitPosition=" + this.commitPosition.getPlain() +
-                " this.appendPosition=" +
-                (null != appendPosition ? appendPosition.getPlain() : NULL_POSITION) +
-                " newLeadershipTermId=" + leadershipTermId +
-                " newLeaderMemberId=" + leaderMemberId +
-                " newCommitPosition=" + logPosition + ")");
+                    " memberId=" + memberId +
+                    " this.leadershipTermId=" + this.leadershipTermId +
+                    " this.leaderMemberId=" + leaderMember.id() +
+                    " this.commitPosition=" + this.commitPosition.getPlain() +
+                    " this.appendPosition=" +
+                    (null != appendPosition ? appendPosition.getPlain() : NULL_POSITION) +
+                    " newLeadershipTermId=" + leadershipTermId +
+                    " newLeaderMemberId=" + leaderMemberId +
+                    " newCommitPosition=" + logPosition + ")");
         }
     }
 
@@ -1275,7 +1337,8 @@ final class ConsensusModuleAgent
         }
     }
 
-    ConsensusModule.State state()
+    @Override
+    public ConsensusModule.State state()
     {
         return state;
     }
@@ -1317,7 +1380,10 @@ final class ConsensusModuleAgent
     {
         role(Cluster.Role.FOLLOWER);
 
-        CloseHelper.close(ctx.countedErrorHandler(), ingressAdapter);
+        if (state != ConsensusModule.State.QUITTING)
+        {
+            CloseHelper.close(ctx.countedErrorHandler(), ingressAdapter);
+        }
 
         if (null != catchupLogDestination)
         {
@@ -1346,7 +1412,13 @@ final class ConsensusModuleAgent
             recoveryPlan = recordingLog.createRecoveryPlan(archive, serviceCount, logRecordingId);
 
             sessionManager.clearSessionsAfter(logPosition, leadershipTermId);
-            sessionManager.disconnectSessions();
+
+            // Preserve valid client publications while the HPM node is inactive. Sessions removed by rollback are
+            // still cleared above, and restored sessions without a publication are reconnected for new term.
+            if (state != ConsensusModule.State.QUITTING)
+            {
+                sessionManager.disconnectSessions();
+            }
 
             commitPosition.setRelease(logPosition);
             restoreUncommittedEntries(logPosition);
@@ -1436,7 +1508,19 @@ final class ConsensusModuleAgent
                     break;
 
                 case QUITTING:
-                    closeAndTerminate();
+                    if (isNodeDeactivating)
+                    {
+                        if (!quitServiceAcked && !isReactivating)
+                        {
+                            ServiceAck.removeHead(serviceAckQueues);
+                            ++serviceAckId;
+                            completeNodeDeactivation();
+                        }
+                    }
+                    else
+                    {
+                        closeAndTerminate();
+                    }
                     break;
 
                 case TERMINATING:
@@ -1687,7 +1771,7 @@ final class ConsensusModuleAgent
             {
                 throw new ClusterException(
                     "Extension subscription " +
-                    "joinPosition (" + joinPosition + ") does not match logPosition (" + logPosition + ")");
+                        "joinPosition (" + joinPosition + ") does not match logPosition (" + logPosition + ")");
             }
 
             this.extensionLeaderSubscription = subscription;
@@ -1802,7 +1886,7 @@ final class ConsensusModuleAgent
     {
         int workCount = 0;
 
-        if (ConsensusModule.State.ACTIVE == state || ConsensusModule.State.SUSPENDED == state)
+        if (isReactivating || ConsensusModule.State.ACTIVE == state || ConsensusModule.State.SUSPENDED == state)
         {
             logAdapter.poll(stopPosition);
             final long position = logAdapter.position();
@@ -1867,7 +1951,7 @@ final class ConsensusModuleAgent
             timeOfLastLogUpdateNs = nowNs - leaderHeartbeatIntervalNs;
             timerService.currentTime(clusterTimeUnit.convert(nowNs, NANOSECONDS));
             ClusterControl.ToggleState.activate(controlToggle);
-            sessionManager.prepareSessionsForNewTerm(election.isLeaderStartup());
+            sessionManager.prepareSessionsForNewTerm(election.isLeaderStartup(), !isReactivating);
         }
         else
         {
@@ -1894,6 +1978,17 @@ final class ConsensusModuleAgent
                 logRecordingId,
                 leadershipTermId
             ));
+        }
+
+        if (isReactivating)
+        {
+            state(ConsensusModule.State.ACTIVE, "NodeControl.REACTIVE");
+            if (null != consensusModuleExtension)
+            {
+                consensusModuleExtension.active();
+            }
+            isNodeDeactivating = false;
+            isReactivating = false;
         }
 
         election = null;
@@ -1933,7 +2028,7 @@ final class ConsensusModuleAgent
     {
         int workCount = 0;
 
-        if (ConsensusModule.State.ACTIVE == state || ConsensusModule.State.SUSPENDED == state)
+        if (isReactivating || ConsensusModule.State.ACTIVE == state || ConsensusModule.State.SUSPENDED == state)
         {
             if (null == appendPosition)
             {
@@ -1960,15 +2055,15 @@ final class ConsensusModuleAgent
         }
 
         if (nowNs > (timeOfLastAppendPositionUpdateNs + leaderHeartbeatTimeoutNs) &&
-            ConsensusModule.State.ACTIVE == state)
+            (isReactivating || ConsensusModule.State.ACTIVE == state))
         {
             throw new ClusterEvent(
                 "no catchup progress:" +
-                " commitPosition=" + commitPosition.getPlain() +
-                " limitPosition=" + limitPosition +
-                " lastAppendPosition=" + lastAppendPosition +
-                " appendPosition=" + (null != appendPosition ? appendPosition.getPlain() : NULL_POSITION) +
-                " logPosition=" + election.logPosition());
+                    " commitPosition=" + commitPosition.getPlain() +
+                    " limitPosition=" + limitPosition +
+                    " lastAppendPosition=" + lastAppendPosition +
+                    " appendPosition=" + (null != appendPosition ? appendPosition.getPlain() : NULL_POSITION) +
+                    " logPosition=" + election.logPosition());
         }
 
         workCount += consensusModuleAdapter.poll();
@@ -2388,6 +2483,14 @@ final class ConsensusModuleAgent
             if (ConsensusModule.State.ACTIVE == state)
             {
                 workCount += checkNodeControlToggle();
+
+                // with no services the INACTIVE toggle completes deactivation inline, closing the log
+                // publisher and consensus publications; stop the slow tick here so nothing else runs
+                // against a torn-down node after extension.inactive() has been called.
+                if (isNodeDeactivating && ConsensusModule.State.QUITTING == state && quitServiceAcked)
+                {
+                    return workCount;
+                }
             }
         }
 
@@ -2602,7 +2705,8 @@ final class ConsensusModuleAgent
 
     private int checkNodeControlToggle()
     {
-        if (NodeControl.ToggleState.REPLICATE_STANDBY_SNAPSHOT == NodeControl.ToggleState.get(nodeControlToggle))
+        final NodeControl.ToggleState toggleState = NodeControl.ToggleState.get(nodeControlToggle);
+        if (NodeControl.ToggleState.REPLICATE_STANDBY_SNAPSHOT == toggleState)
         {
             if (null == standbySnapshotReplicator)
             {
@@ -2636,8 +2740,87 @@ final class ConsensusModuleAgent
 
             return 1;
         }
+        else if (NodeControl.ToggleState.INACTIVE == toggleState && null != consensusModuleExtension)
+        {
+            if (state != ConsensusModule.State.QUITTING)
+            {
+                ctx.appointedLeaderId(Integer.MAX_VALUE);
+                consensusModuleExtension.inactive();
+                state(ConsensusModule.State.QUITTING, "NodeControl.INACTIVE");
+                isNodeDeactivating = true;
+                if (serviceCount > 0)
+                {
+                    // appendPosition is nulled by onUnavailableCounter while still LEADER/ACTIVE, so it must be
+                    // null-checked here like every other read of it in this class.
+                    final long logPosition = Cluster.Role.LEADER == role && null != appendPosition ?
+                        appendPosition.get() : logAdapter.position();
+                    serviceProxy.requestServiceAck(logPosition);
+                }
+                else
+                {
+                    completeNodeDeactivation();
+                }
+            }
+            else
+            {
+                consensusModuleExtension.inactive();
+            }
+            NodeControl.ToggleState.reset(nodeControlToggle);
+            return 1;
+        }
+        else if (NodeControl.ToggleState.REACTIVE == toggleState && null != consensusModuleExtension)
+        {
+            return reactivateNode();
+        }
+        else if (NodeControl.ToggleState.INACTIVE == toggleState || NodeControl.ToggleState.REACTIVE == toggleState)
+        {
+            // Extension-only toggles. Reset so the counter does not stay non-NEUTRAL and block all subsequent
+            // node-control operations, but report it: NodeControl prints success as soon as the CAS lands, so
+            // without this an operator would believe the node had been drained when nothing happened.
+            ctx.countedErrorHandler().onError(new ClusterEvent(
+                "NodeControl." + toggleState + " ignored: no ConsensusModuleExtension is configured"));
+            NodeControl.ToggleState.reset(nodeControlToggle);
+            return 1;
+        }
 
         return 0;
+    }
+
+    private void completeNodeDeactivation()
+    {
+        if (!quitServiceAcked)
+        {
+            quitServiceAcked = true;
+            logAdapter.disconnect(ctx.countedErrorHandler());
+            logPublisher.disconnect(ctx.countedErrorHandler());
+            tryStopLogRecording();
+            role(Cluster.Role.FOLLOWER);
+            ClusterMember.closeConsensusPublications(ctx.countedErrorHandler(), activeMembers);
+        }
+    }
+
+    private int reactivateNode()
+    {
+        if (!isNodeDeactivating || ConsensusModule.State.QUITTING != state || !quitServiceAcked)
+        {
+            NodeControl.ToggleState.reset(nodeControlToggle);
+            return 0;
+        }
+
+        NodeControl.ToggleState.reset(nodeControlToggle);
+        ctx.appointedLeaderId(Aeron.NULL_VALUE);
+        quitServiceAcked = false;
+        isReactivating = true;
+        ClusterMember.addConsensusPublications(
+            activeMembers,
+            thisMember,
+            ctx.consensusChannel(),
+            ctx.consensusStreamId(),
+            ctx.enableControlOnConsensusChannel(),
+            aeron,
+            ctx.countedErrorHandler());
+        enterElection(false, "NodeControl.REACTIVE", false);
+        return 1;
     }
 
     private boolean appendAction(final ClusterAction action, final long timestamp, final int flags)
@@ -2991,6 +3174,11 @@ final class ConsensusModuleAgent
 
     private void enterElection(final boolean isLogEndOfStream, final String reason)
     {
+        enterElection(isLogEndOfStream, reason, true);
+    }
+
+    private void enterElection(final boolean isLogEndOfStream, final String reason, final boolean reportAsError)
+    {
         if (null != election)
         {
             throw new IllegalStateException("election in progress");
@@ -3007,7 +3195,10 @@ final class ConsensusModuleAgent
         final long commitPosition = this.commitPosition.getPlain();
 
         logNewElection(memberId, leadershipTermId, commitPosition, appendedPosition, reason);
-        ctx.countedErrorHandler().onError(new ClusterEvent(reason));
+        if (reportAsError)
+        {
+            ctx.countedErrorHandler().onError(new ClusterEvent(reason));
+        }
 
         election = new Election(
             false,
@@ -3328,6 +3519,7 @@ final class ConsensusModuleAgent
 
     private void connectIngress()
     {
+        CloseHelper.quietClose(this.ingressAdapter);
         final ChannelUri ingressUri = ChannelUri.parse(ctx.ingressChannel());
         if (!ingressUri.containsKey(ENDPOINT_PARAM_NAME))
         {

@@ -757,6 +757,9 @@ public final class ClusteredServiceContainer implements AutoCloseable
         private int snapshotStreamId = Configuration.snapshotStreamId();
         private int errorBufferLength = Configuration.errorBufferLength();
         private boolean isRespondingService = Configuration.isRespondingService();
+        private boolean respondOnFollowers;
+        private boolean allowClientSessionResponsesFromBackgroundWork;
+        private int extensionSchemaId = Aeron.NULL_VALUE;
         private int logFragmentLimit = Configuration.logFragmentLimit();
         private long cycleThresholdNs = Configuration.cycleThresholdNs();
         private long snapshotDurationThresholdNs = Configuration.snapshotDurationThresholdNs();
@@ -1026,11 +1029,11 @@ public final class ClusteredServiceContainer implements AutoCloseable
                 .lock(NoOpLock.INSTANCE)
                 .errorHandler(countedErrorHandler)
                 .controlRequestChannel(addAliasIfAbsent(
-                archiveContext.controlRequestChannel(),
-                "sc-" + serviceId + "-archive-ctrl-req-cluster-" + clusterId))
+                    archiveContext.controlRequestChannel(),
+                    "sc-" + serviceId + "-archive-ctrl-req-cluster-" + clusterId))
                 .controlResponseChannel(addAliasIfAbsent(
-                archiveContext.controlResponseChannel(),
-                "sc-" + serviceId + "-archive-ctrl-resp-cluster-" + clusterId))
+                    archiveContext.controlResponseChannel(),
+                    "sc-" + serviceId + "-archive-ctrl-resp-cluster-" + clusterId))
                 .clientName(serviceName);
 
             if (null == terminationHook)
@@ -1414,6 +1417,76 @@ public final class ClusteredServiceContainer implements AutoCloseable
         public boolean isRespondingService()
         {
             return isRespondingService;
+        }
+
+        /**
+         * Enable client responses from a follower while it is consuming a live, unbounded cluster log.
+         * This is disabled by default to preserve Aeron's leader-only egress semantics.
+         *
+         * @param respondOnFollowers true to connect client response publications on live followers.
+         * @return this for a fluent API.
+         */
+        public Context respondOnFollowers(final boolean respondOnFollowers)
+        {
+            this.respondOnFollowers = respondOnFollowers;
+            return this;
+        }
+
+        /**
+         * Should client response publications be connected on live followers ?
+         *
+         * @return true if live followers can respond to clients.
+         */
+        public boolean respondOnFollowers()
+        {
+            return respondOnFollowers;
+        }
+
+        /**
+         * Allow client session responses from {@link ClusteredService#doBackgroundWork(long)}.
+         * This is disabled by default because background work is outside deterministic log callbacks.
+         *
+         * @param allowClientSessionResponsesFromBackgroundWork true to allow client session responses from background work.
+         * @return this for a fluent API.
+         */
+        public Context allowClientSessionResponsesFromBackgroundWork(
+            final boolean allowClientSessionResponsesFromBackgroundWork)
+        {
+            this.allowClientSessionResponsesFromBackgroundWork = allowClientSessionResponsesFromBackgroundWork;
+            return this;
+        }
+
+        /**
+         * Are client session responses allowed from {@link ClusteredService#doBackgroundWork(long)} ?
+         *
+         * @return true if client session responses are allowed from background work.
+         */
+        public boolean allowClientSessionResponsesFromBackgroundWork()
+        {
+            return allowClientSessionResponsesFromBackgroundWork;
+        }
+
+        /**
+         * Set the application extension schema id that can occur in the cluster log.
+         * Messages with this schema are skipped by the service log adapter. Other unknown schemas are rejected.
+         *
+         * @param extensionSchemaId application extension schema id, or {@link Aeron#NULL_VALUE} to disable.
+         * @return this for a fluent API.
+         */
+        public Context extensionSchemaId(final int extensionSchemaId)
+        {
+            this.extensionSchemaId = extensionSchemaId;
+            return this;
+        }
+
+        /**
+         * Get the application extension schema id that can occur in the cluster log.
+         *
+         * @return application extension schema id, or {@link Aeron#NULL_VALUE} if disabled.
+         */
+        public int extensionSchemaId()
+        {
+            return extensionSchemaId;
         }
 
         /**

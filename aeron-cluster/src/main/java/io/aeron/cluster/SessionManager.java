@@ -738,8 +738,7 @@ class SessionManager
                             break;
                         }
 
-                        @SuppressWarnings("unchecked")
-                        final List<StandbySnapshotEntry> standbySnapshotEntries =
+                        @SuppressWarnings("unchecked") final List<StandbySnapshotEntry> standbySnapshotEntries =
                             (List<StandbySnapshotEntry>)session.requestInput();
 
                         pendingStandbySnapshotNotifications.add(standbySnapshotEntries);
@@ -929,7 +928,7 @@ class SessionManager
         return workCount;
     }
 
-    void prepareSessionsForNewTerm(final boolean isStartup)
+    void prepareSessionsForNewTerm(final boolean isStartup, final boolean reconnectSessions)
     {
         if (isStartup)
         {
@@ -947,7 +946,8 @@ class SessionManager
             for (int i = 0, size = sessions.size(); i < size; i++)
             {
                 final ClusterSession session = sessions.get(i);
-                if (session.state() == ClusterSession.State.OPEN)
+                if (session.state() == ClusterSession.State.OPEN &&
+                    (reconnectSessions || !session.hasResponsePublication()))
                 {
                     session.connect(errorHandler, aeron, tempBuffer, clusterId);
                 }

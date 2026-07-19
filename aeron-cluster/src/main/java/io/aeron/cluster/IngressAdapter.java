@@ -18,7 +18,13 @@ package io.aeron.cluster;
 import io.aeron.ControlledFragmentAssembler;
 import io.aeron.Subscription;
 import io.aeron.cluster.client.AeronCluster;
-import io.aeron.cluster.codecs.*;
+import io.aeron.cluster.codecs.AdminRequestDecoder;
+import io.aeron.cluster.codecs.ChallengeResponseDecoder;
+import io.aeron.cluster.codecs.MessageHeaderDecoder;
+import io.aeron.cluster.codecs.SessionCloseRequestDecoder;
+import io.aeron.cluster.codecs.SessionConnectRequestDecoder;
+import io.aeron.cluster.codecs.SessionKeepAliveDecoder;
+import io.aeron.cluster.codecs.SessionMessageHeaderDecoder;
 import io.aeron.logbuffer.ControlledFragmentHandler;
 import io.aeron.logbuffer.Header;
 import org.agrona.DirectBuffer;
@@ -92,6 +98,22 @@ class IngressAdapter implements AutoCloseable
                 messageHeaderDecoder.blockLength(),
                 actingVersion);
 
+            if (consensusModuleAgent.state() == ConsensusModule.State.QUITTING)
+            {
+                final ConsensusModuleExtension extension = consensusModuleAgent.context()
+                    .consensusModuleExtension();
+                if (null != extension)
+                {
+                    return extension.onFailSessionMessage(
+                        sessionMessageHeaderDecoder.leadershipTermId(),
+                        sessionMessageHeaderDecoder.clusterSessionId(),
+                        buffer,
+                        offset + AeronCluster.SESSION_HEADER_LENGTH,
+                        length - AeronCluster.SESSION_HEADER_LENGTH
+                    );
+                }
+                return ControlledFragmentHandler.Action.CONTINUE;
+            }
             return consensusModuleAgent.onIngressMessage(
                 sessionMessageHeaderDecoder.leadershipTermId(),
                 sessionMessageHeaderDecoder.clusterSessionId(),

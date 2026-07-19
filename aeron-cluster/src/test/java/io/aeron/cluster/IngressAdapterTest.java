@@ -20,13 +20,18 @@ import static org.mockito.Mockito.*;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
 
+import io.aeron.cluster.client.AeronCluster;
+import io.aeron.logbuffer.ControlledFragmentHandler;
 import io.aeron.logbuffer.Header;
 import org.agrona.DirectBuffer;
 import org.agrona.ExpandableArrayBuffer;
 import org.agrona.MutableDirectBuffer;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import io.aeron.cluster.codecs.AdminRequestDecoder;
 import io.aeron.cluster.codecs.AdminRequestEncoder;
@@ -160,6 +165,46 @@ class IngressAdapterTest
                             MessageHeaderDecoder.ENCODED_LENGTH +
                             AdminRequestDecoder.payloadHeaderLength(),
                     "foo".getBytes().length)));
+    }
+
+    @Test
+    void shouldRouteSessionMessageToExtensionFailHandlerWhenQuitting()
+    {
+        final ConsensusModuleExtension extension = mock(ConsensusModuleExtension.class);
+        when(consensusModuleAgent.state()).thenReturn(ConsensusModule.State.QUITTING);
+        when(consensusModuleAgent.context()).thenReturn(
+            new ConsensusModule.Context().consensusModuleExtension(extension));
+        when(extension.onFailSessionMessage(anyLong(), anyLong(), any(), anyInt(), anyInt()))
+            .thenReturn(ControlledFragmentHandler.Action.ABORT);
+
+        new SessionMessageHeaderEncoder().wrapAndApplyHeader(buffer, 0, new MessageHeaderEncoder())
+            .leadershipTermId(17)
+            .clusterSessionId(19)
+            .timestamp(23);
+        final int length = AeronCluster.SESSION_HEADER_LENGTH + 100;
+
+        assertEquals(ControlledFragmentHandler.Action.ABORT, adapter.onMessage(buffer, 0, length, header));
+
+        verify(extension).onFailSessionMessage(17, 19, buffer, AeronCluster.SESSION_HEADER_LENGTH, 100);
+        verify(consensusModuleAgent, never()).onIngressMessage(anyLong(), anyLong(), any(), anyInt(), anyInt());
+    }
+
+    @Test
+    void shouldContinueSessionMessageWhenQuittingWithoutExtension()
+    {
+        when(consensusModuleAgent.state()).thenReturn(ConsensusModule.State.QUITTING);
+        when(consensusModuleAgent.context()).thenReturn(new ConsensusModule.Context());
+
+        new SessionMessageHeaderEncoder().wrapAndApplyHeader(buffer, 0, new MessageHeaderEncoder())
+            .leadershipTermId(17)
+            .clusterSessionId(19)
+            .timestamp(23);
+
+        assertEquals(
+            ControlledFragmentHandler.Action.CONTINUE,
+            adapter.onMessage(buffer, 0, AeronCluster.SESSION_HEADER_LENGTH, header));
+
+        verify(consensusModuleAgent, never()).onIngressMessage(anyLong(), anyLong(), any(), anyInt(), anyInt());
     }
 
     private interface ConsensusModuleAgentExpectation

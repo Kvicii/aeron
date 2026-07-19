@@ -250,4 +250,19 @@ class SessionManagerTest
                 eq(entry.archiveEndpoint()));
         }
     }
+
+    @Test
+    void shouldSkipReconnectForSessionsWithLiveResponsePublication()
+    {
+        setupSessionManager(0);
+        when(mockAeron.addPublication(anyString(), anyInt())).thenReturn(mockPublication);
+
+        sessionManager.onReplaySessionOpen(0, 1, 5, clock.time(), 2, "aeron:ipc");
+
+        sessionManager.prepareSessionsForNewTerm(false, false);
+        verify(mockAeron, times(1)).addPublication("aeron:ipc", 2);
+
+        sessionManager.prepareSessionsForNewTerm(false, false);
+        verify(mockAeron, times(1)).addPublication("aeron:ipc", 2);
+    }
 }

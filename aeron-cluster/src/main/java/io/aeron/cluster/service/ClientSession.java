@@ -123,12 +123,22 @@ public interface ClientSession
      * @param length      of the range to claim in bytes. The additional bytes for the session header will be added.
      * @param bufferClaim to be populated if the claim succeeds.
      * @return The new stream position, otherwise a negative error value as specified in
-     *         {@link io.aeron.Publication#tryClaim(int, BufferClaim)} when in {@link Cluster.Role#LEADER},
-     *         otherwise {@link #MOCKED_OFFER} when a follower.
+     * {@link io.aeron.Publication#tryClaim(int, BufferClaim)} when in {@link Cluster.Role#LEADER},
+     * otherwise {@link #MOCKED_OFFER} when a follower.
      * @throws IllegalArgumentException if the length is greater than {@link io.aeron.Publication#maxPayloadLength()}.
      * @see Publication#tryClaim(int, BufferClaim)
      * @see BufferClaim#commit()
      * @see BufferClaim#abort()
      */
     long tryClaim(int length, BufferClaim bufferClaim);
+
+    /**
+     * Get the response publication for this session.
+     *
+     * @return the response publication for this session.
+     */
+    default Publication responsePublication()
+    {
+        return null;
+    }
 }

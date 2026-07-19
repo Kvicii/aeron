@@ -20,7 +20,22 @@ import io.aeron.FragmentAssembler;
 import io.aeron.Subscription;
 import io.aeron.archive.client.AeronArchive;
 import io.aeron.cluster.client.ClusterException;
-import io.aeron.cluster.codecs.*;
+import io.aeron.cluster.codecs.AppendPositionDecoder;
+import io.aeron.cluster.codecs.BackupQueryDecoder;
+import io.aeron.cluster.codecs.BooleanType;
+import io.aeron.cluster.codecs.CanvassPositionDecoder;
+import io.aeron.cluster.codecs.CatchupPositionDecoder;
+import io.aeron.cluster.codecs.ChallengeResponseDecoder;
+import io.aeron.cluster.codecs.CommitPositionDecoder;
+import io.aeron.cluster.codecs.HeartbeatRequestDecoder;
+import io.aeron.cluster.codecs.MessageHeaderDecoder;
+import io.aeron.cluster.codecs.NewLeadershipTermDecoder;
+import io.aeron.cluster.codecs.RequestVoteDecoder;
+import io.aeron.cluster.codecs.StandbySnapshotDecoder;
+import io.aeron.cluster.codecs.StopCatchupDecoder;
+import io.aeron.cluster.codecs.TerminationAckDecoder;
+import io.aeron.cluster.codecs.TerminationPositionDecoder;
+import io.aeron.cluster.codecs.VoteDecoder;
 import io.aeron.logbuffer.FragmentHandler;
 import io.aeron.logbuffer.Header;
 import org.agrona.CloseHelper;
@@ -54,11 +69,16 @@ class ConsensusAdapter implements FragmentHandler, AutoCloseable
     private final FragmentAssembler fragmentAssembler = new FragmentAssembler(this);
     private final Subscription subscription;
     private final ConsensusModuleAgent consensusModuleAgent;
+    private final ConsensusModuleExtension consensusModuleExtension;
 
-    ConsensusAdapter(final Subscription subscription, final ConsensusModuleAgent consensusModuleAgent)
+    ConsensusAdapter(
+        final Subscription subscription,
+        final ConsensusModuleAgent consensusModuleAgent,
+        final ConsensusModuleExtension consensusModuleExtension)
     {
         this.subscription = subscription;
         this.consensusModuleAgent = consensusModuleAgent;
+        this.consensusModuleExtension = consensusModuleExtension;
     }
 
     public void close()
@@ -84,7 +104,28 @@ class ConsensusAdapter implements FragmentHandler, AutoCloseable
         final int schemaId = messageHeaderDecoder.schemaId();
         if (schemaId != MessageHeaderDecoder.SCHEMA_ID)
         {
-            throw new ClusterException("expected schemaId=" + MessageHeaderDecoder.SCHEMA_ID + ", actual=" + schemaId);
+            if (null != consensusModuleExtension && consensusModuleExtension.supportedSchemaId() == schemaId)
+            {
+                final int templateId = messageHeaderDecoder.templateId();
+                final int actingVersion = messageHeaderDecoder.version();
+                final int actingBlockLength = messageHeaderDecoder.blockLength();
+                consensusModuleExtension.onConsensusExtensionMessage(
+                    actingBlockLength,
+                    templateId,
+                    schemaId,
+                    actingVersion,
+                    buffer,
+                    offset + MessageHeaderDecoder.ENCODED_LENGTH,
+                    length - messageHeaderDecoder.encodedLength(),
+                    header
+                );
+                return;
+            }
+            else
+            {
+                throw new ClusterException("expected schemaId=" + MessageHeaderDecoder.SCHEMA_ID +
+                    ", actual=" + schemaId);
+            }
         }
 
         switch (messageHeaderDecoder.templateId())

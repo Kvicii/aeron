@@ -18,12 +18,26 @@ package io.aeron.cluster.service;
 import io.aeron.BufferBuilder;
 import io.aeron.Image;
 import io.aeron.cluster.ConsensusModule;
-import io.aeron.cluster.client.*;
-import io.aeron.cluster.codecs.*;
-import io.aeron.logbuffer.*;
-import org.agrona.*;
+import io.aeron.cluster.client.AeronCluster;
+import io.aeron.cluster.client.ClusterException;
+import io.aeron.cluster.codecs.ClusterActionRequestDecoder;
+import io.aeron.cluster.codecs.MembershipChangeEventDecoder;
+import io.aeron.cluster.codecs.MessageHeaderDecoder;
+import io.aeron.cluster.codecs.NewLeadershipTermEventDecoder;
+import io.aeron.cluster.codecs.SessionCloseEventDecoder;
+import io.aeron.cluster.codecs.SessionMessageHeaderDecoder;
+import io.aeron.cluster.codecs.SessionOpenEventDecoder;
+import io.aeron.cluster.codecs.TimerEventDecoder;
+import io.aeron.logbuffer.ControlledFragmentHandler;
+import io.aeron.logbuffer.Header;
+import org.agrona.BitUtil;
+import org.agrona.CloseHelper;
+import org.agrona.DirectBuffer;
 
-import static io.aeron.logbuffer.FrameDescriptor.*;
+import static io.aeron.logbuffer.FrameDescriptor.BEGIN_FRAG_FLAG;
+import static io.aeron.logbuffer.FrameDescriptor.END_FRAG_FLAG;
+import static io.aeron.logbuffer.FrameDescriptor.FRAME_ALIGNMENT;
+import static io.aeron.logbuffer.FrameDescriptor.UNFRAGMENTED;
 import static io.aeron.protocol.DataHeaderFlyweight.HEADER_LENGTH;
 
 /**
@@ -32,6 +46,7 @@ import static io.aeron.protocol.DataHeaderFlyweight.HEADER_LENGTH;
 final class BoundedLogAdapter implements ControlledFragmentHandler, AutoCloseable
 {
     private final int fragmentLimit;
+    private final int extensionSchemaId;
     private long maxLogPosition;
     private Image image;
     private final ClusteredServiceAgent agent;
@@ -44,10 +59,11 @@ final class BoundedLogAdapter implements ControlledFragmentHandler, AutoCloseabl
     private final ClusterActionRequestDecoder actionRequestDecoder = new ClusterActionRequestDecoder();
     private final NewLeadershipTermEventDecoder newLeadershipTermEventDecoder = new NewLeadershipTermEventDecoder();
 
-    BoundedLogAdapter(final ClusteredServiceAgent agent, final int fragmentLimit)
+    BoundedLogAdapter(final ClusteredServiceAgent agent, final int fragmentLimit, final int extensionSchemaId)
     {
         this.agent = agent;
         this.fragmentLimit = fragmentLimit;
+        this.extensionSchemaId = extensionSchemaId;
     }
 
     public void close()
@@ -140,7 +156,15 @@ final class BoundedLogAdapter implements ControlledFragmentHandler, AutoCloseabl
         final int schemaId = messageHeaderDecoder.schemaId();
         if (schemaId != MessageHeaderDecoder.SCHEMA_ID)
         {
-            throw new ClusterException("expected schemaId=" + MessageHeaderDecoder.SCHEMA_ID + ", actual=" + schemaId);
+            if (schemaId == extensionSchemaId)
+            {
+                // advance the service log position past the skipped fragment, otherwise a service ack
+                // requested at a position beyond the last core-schema message can never be reached.
+                agent.onSkippedExtensionMessage(header.position());
+                return Action.CONTINUE;
+            }
+            throw new ClusterException("expected schemaId=" + MessageHeaderDecoder.SCHEMA_ID +
+                " or extensionSchemaId=" + extensionSchemaId + ", actual=" + schemaId);
         }
 
         final int templateId = messageHeaderDecoder.templateId();

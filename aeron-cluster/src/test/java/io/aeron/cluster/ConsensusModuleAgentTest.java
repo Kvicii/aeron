@@ -70,16 +70,21 @@ import static io.aeron.cluster.client.AeronCluster.Configuration.PROTOCOL_SEMANT
 import static java.lang.Boolean.TRUE;
 import static org.agrona.concurrent.status.CountersReader.COUNTER_LENGTH;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyInt;
+import static org.mockito.Mockito.argThat;
 import static org.mockito.Mockito.anyLong;
 import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -833,5 +838,95 @@ class ConsensusModuleAgentTest
                 assertEquals(timeOfLastUpdateNs, agent.timeOfLastLogUpdateNs());
             }
         }
+    }
+
+    @Test
+    void shouldParkNodeOnInactiveToggleWhenExtensionEnabled()
+    {
+        final ConsensusModuleExtension extension = mock(ConsensusModuleExtension.class);
+        final Counter mockNodeControlToggle = mock(Counter.class);
+        final TestClusterClock clock = new TestClusterClock(TimeUnit.MILLISECONDS);
+        ctx.epochClock(clock.asEpochClock())
+            .clusterClock(clock)
+            .consensusModuleExtension(extension)
+            .serviceCount(0)
+            .nodeControlToggleCounter(mockNodeControlToggle);
+
+        final ConsensusModuleAgent agent = new ConsensusModuleAgent(ctx);
+        agent.state(ConsensusModule.State.ACTIVE, "");
+
+        clock.update(SLOW_TICK_INTERVAL_MS, TimeUnit.MILLISECONDS);
+        agent.doWork();
+
+        assertEquals(ConsensusModule.State.QUITTING, agent.state());
+        verify(extension, atLeastOnce()).inactive();
+        verify(mockNodeControlToggle, atLeastOnce()).set(NodeControl.ToggleState.NEUTRAL.code());
+
+        // the deactivating cycle must be abandoned as soon as the node parks, so no extension callback may
+        // run after inactive() against a node whose log publisher and consensus publications are closed
+        verify(extension, never()).slowTickWork(anyLong());
+        verify(extension, never()).consensusWork(anyLong());
+        verify(extension, never()).doWork(anyLong());
+
+        clearInvocations(extension);
+        clock.update(2 * SLOW_TICK_INTERVAL_MS, TimeUnit.MILLISECONDS);
+        agent.doWork();
+
+        assertEquals(ConsensusModule.State.QUITTING, agent.state());
+        verify(extension, never()).doWork(anyLong());
+        // parked slow tick must keep the mark file alive or monitoring declares the node dead
+        verify(ctx.clusterMarkFile(), atLeastOnce()).updateActivityTimestamp(anyLong());
+    }
+
+    @Test
+    void shouldIgnoreReactiveToggleWhenNodeIsActive()
+    {
+        final ConsensusModuleExtension extension = mock(ConsensusModuleExtension.class);
+        final Counter mockNodeControlToggle = mock(Counter.class);
+        when(mockNodeControlToggle.get()).thenReturn((long)NodeControl.ToggleState.REACTIVE.code());
+        final TestClusterClock clock = new TestClusterClock(TimeUnit.MILLISECONDS);
+        ctx.epochClock(clock.asEpochClock())
+            .clusterClock(clock)
+            .consensusModuleExtension(extension)
+            .nodeControlToggleCounter(mockNodeControlToggle);
+
+        final ConsensusModuleAgent agent = new ConsensusModuleAgent(ctx);
+        agent.state(ConsensusModule.State.ACTIVE, "");
+        agent.role(Cluster.Role.LEADER);
+        Tests.setField(agent, "appendPosition", mock(ReadableCounter.class));
+
+        clock.update(SLOW_TICK_INTERVAL_MS, TimeUnit.MILLISECONDS);
+        agent.doWork();
+
+        assertEquals(ConsensusModule.State.ACTIVE, agent.state());
+        verify(extension, never()).active();
+        verify(mockNodeControlToggle, atLeastOnce()).set(NodeControl.ToggleState.NEUTRAL.code());
+        // the toggle must be consumed without starting a reactivation election on an already-active node
+        assertNull(Tests.getField(agent, "election"));
+    }
+
+    @Test
+    void shouldResetExtensionOnlyTogglesWhenNoExtensionConfigured()
+    {
+        final Counter mockNodeControlToggle = mock(Counter.class);
+        when(mockNodeControlToggle.get()).thenReturn((long)NodeControl.ToggleState.INACTIVE.code());
+        final TestClusterClock clock = new TestClusterClock(TimeUnit.MILLISECONDS);
+        ctx.epochClock(clock.asEpochClock())
+            .clusterClock(clock)
+            .nodeControlToggleCounter(mockNodeControlToggle);
+
+        final ConsensusModuleAgent agent = new ConsensusModuleAgent(ctx);
+        agent.state(ConsensusModule.State.ACTIVE, "");
+        agent.role(Cluster.Role.LEADER);
+        Tests.setField(agent, "appendPosition", mock(ReadableCounter.class));
+
+        clock.update(SLOW_TICK_INTERVAL_MS, TimeUnit.MILLISECONDS);
+        agent.doWork();
+
+        assertEquals(ConsensusModule.State.ACTIVE, agent.state());
+        verify(mockNodeControlToggle, atLeastOnce()).set(NodeControl.ToggleState.NEUTRAL.code());
+        // resetting alone would leave the operator believing the node drained, so it must also be reported
+        verify(ctx.countedErrorHandler()).onError(argThat(
+            (final Throwable ex) -> ex.getMessage().contains("no ConsensusModuleExtension is configured")));
     }
 }
