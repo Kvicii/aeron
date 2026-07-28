@@ -36,6 +36,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
 /**
  * Event logger interface used by interceptors for recording events into a {@link RingBuffer} for an
  * {@link io.aeron.archive.Archive} for via a Java Agent.
+ * <p>
+ * archive 版的事件写入端, 与 {@code DriverEventLogger} 同构. 记录的是控制协议请求与录制/回放会话的状态变化 ——
+ * 排查"录制为什么没起来""回放停在哪"时, 这条日志能看到 archive 内部原本不打日志的动作.
  */
 public final class ArchiveEventLogger
 {

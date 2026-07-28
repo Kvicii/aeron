@@ -35,6 +35,12 @@ import static org.agrona.BitUtil.*;
 /**
  * Event logger interface used by interceptors for recording into a {@link RingBuffer} for a
  * {@link io.aeron.driver.MediaDriver} via a Java Agent.
+ * <p>
+ * 三件套里 driver 的<b>写入端</b>: 被织入的 driver 方法调它, 把事件编码进 {@code EVENT_RING_BUFFER}.
+ * (三件套 = Logger 写入 → RingBuffer → Dissector 解码成文本, 见 {@code EventLogReaderAgent}.)
+ * <p>
+ * 它跑在<b>被观测的热路径上</b>, 因此必须极简: 只编码不格式化(格式化留给读取侧),
+ * 环形缓冲满了就<b>丢事件</b>而不是阻塞 —— 观测绝不能拖慢被观测者.
  */
 public final class DriverEventLogger
 {

@@ -57,6 +57,14 @@ import static org.agrona.SystemUtil.parseSize;
 /**
  * Simple reader of {@link EventConfiguration#EVENT_RING_BUFFER} that appends to {@link System#out} by default
  * or to file if {@link #LOG_FILENAME_PROP_NAME} System property is set.
+ * <p>
+ * 事件日志的<b>消费端</b>,{@link EventLogAgent} 织入后由独立 daemon 线程跑本 Agent:
+ * 从 {@link EventConfiguration#EVENT_RING_BUFFER} 取事件,按 templateId 找对应组件的 {@code Dissector}
+ * 解成人类可读文本,输出到 stdout(默认)或文件({@link #LOG_FILENAME_PROP_NAME})。
+ * <p>
+ * <b>你排障时读到的那些行就是这里产出的。</b>输出到文件时按 {@code LOG_FILE_MAX_LENGTH} 滚动,
+ * 避免长时间抓取把磁盘写满。事件在 ring buffer 里是二进制,直到这一步才被 dissect——
+ * 保证插桩侧(生产者)开销最小,格式化的重活全丢给这个异步消费线程。
  */
 public final class EventLogReaderAgent implements Agent
 {
@@ -189,7 +197,10 @@ public final class EventLogReaderAgent implements Agent
      */
     public int doWork()
     {
+        // 每轮从 ring buffer 批量取事件(上限 EVENT_READER_FRAME_LIMIT), onMessage 逐条 dissect.
+        // 返回读到的条数供空闲策略退避 —— 没事件就 sleep, 不空转烧 CPU
         final int eventsRead = ringBuffer.read(messageHandler, EVENT_READER_FRAME_LIMIT);
+        // 文件模式下把本轮攒在 byteBuffer 里的内容刷盘(批量写, 减少 IO 次数)
         if (null != byteBuffer && byteBuffer.position() > 0)
         {
             write(byteBuffer);
@@ -200,13 +211,16 @@ public final class EventLogReaderAgent implements Agent
 
     private void onMessage(final int msgTypeId, final MutableDirectBuffer buffer, final int index, final int length)
     {
+        // msgTypeId 高 16 位 = 组件类型(driver/archive/cluster), 低 16 位 = 具体事件码.
+        // 靠这个二级编码把事件路由到正确组件的 dissector
         final int eventCodeTypeId = msgTypeId >> 16;
         final int eventCodeId = msgTypeId & 0xFFFF;
 
-        builder.setLength(0);
+        builder.setLength(0);  // 复用同一个 StringBuilder, 每条事件清空重填, 避免逐条分配
 
         decodeLogEvent(buffer, index, eventCodeTypeId, eventCodeId, loggers, builder);
 
+        // 没配文件就直接打 stdout, 配了就攒进 byteBuffer 等 doWork 批量刷
         if (null == fileChannel)
         {
             out.print(builder);
@@ -225,6 +239,7 @@ public final class EventLogReaderAgent implements Agent
         final Int2ObjectHashMap<ComponentLogger> loggers,
         final StringBuilder builder)
     {
+        // 按组件类型找对应 logger(它转调该组件的 Dissector)把二进制事件解成文本
         final ComponentLogger componentLogger = loggers.get(eventCodeTypeId);
         if (null != componentLogger)
         {
@@ -232,6 +247,7 @@ public final class EventLogReaderAgent implements Agent
         }
         else
         {
+            // 找不到组件: 事件是别的版本/组件写的, 输出 typeId 便于定位而非静默丢弃
             builder.append("Unknown EventCodeType: ").append(eventCodeTypeId);
         }
 
@@ -263,6 +279,7 @@ public final class EventLogReaderAgent implements Agent
         {
             buffer.flip();
 
+            // 循环写到清空: 一次 channel.write 未必写完整个 buffer(短写)
             do
             {
                 fileChannel.write(buffer);
@@ -280,6 +297,7 @@ public final class EventLogReaderAgent implements Agent
 
         try
         {
+            // 每次写完检查是否超过 maxFileLength, 超了就滚动 —— 防长时间抓取把磁盘写满
             checkForFileRolling(logFilePath, filename, maxFileLength);
         }
         catch (final Exception ex)

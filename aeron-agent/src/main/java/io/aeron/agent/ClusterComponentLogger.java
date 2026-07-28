@@ -34,6 +34,13 @@ import static net.bytebuddy.matcher.ElementMatchers.named;
 
 /**
  * Implementation of a component logger for cluster log events.
+ * <p>
+ * cluster 组件的插桩装配器(driver/archive 各有对应实现),经 ServiceLoader 被 {@link EventLogAgent} 发现。
+ * 职责:读 cluster 事件开关({@code aeron.event.cluster.log*}),把选中的事件码映射到具体要插桩的
+ * cluster 类/方法上({@code addInstrumentation}),并在读取侧提供对应的 dissect 入口。
+ * <p>
+ * 三件套的装配枢纽:<b>ComponentLogger</b>(装什么)→ <b>{@link ClusterInterceptor}</b>(插桩点,把事件写进 ring buffer)
+ * → <b>{@link ClusterEventDissector}</b>(读取侧解成可读文本)。
  */
 @Versioned
 public class ClusterComponentLogger implements ComponentLogger

@@ -78,6 +78,10 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
 /**
  * Event logger interface used by interceptors for recording cluster events into a {@link RingBuffer} for a
  * {@link ConsensusModule} events via a Java Agent.
+ * <p>
+ * cluster 版的事件写入端, 与 {@code DriverEventLogger} 同构. 记录选举状态转移、新任期、投票、
+ * 会话开关、追赶等 —— 这些动作原本只存在于内存状态机里, 织入后才可观测,
+ * 是排查"选举为什么卡住""某节点为什么没跟上"最直接的手段.
  */
 public final class ClusterEventLogger
 {

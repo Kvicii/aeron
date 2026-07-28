@@ -33,6 +33,17 @@ import static org.agrona.concurrent.ringbuffer.RingBufferDescriptor.TRAILER_LENG
 
 /**
  * Common configuration elements between event loggers and event reader side.
+ * <p>
+ * 插桩侧(生产者)与读取侧(消费者)之间的<b>共享内存管道</b>定义,核心是那个静态的
+ * {@link #EVENT_RING_BUFFER}——{@code ManyToOneRingBuffer}(多个被插桩线程写、单个 reader 线程读)。
+ * <p>
+ * 排障时两个尺寸要留意:
+ * <ul>
+ *     <li>{@link #BUFFER_LENGTH_PROP_NAME}(默认 8MB):事件写得比读得快时 buffer 会满而<b>丢事件</b>——
+ *     高频事件全开又调小 buffer 会看到日志有洞。想抓全就调大它或精选事件;</li>
+ *     <li>{@link #MAX_EVENT_LENGTH}(约 4KB):单条事件上限,超长会被截断。</li>
+ * </ul>
+ * 缓存行对齐分配,减少读写线程间的伪共享。
  */
 public final class EventConfiguration
 {

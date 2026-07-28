@@ -33,6 +33,11 @@ import static net.bytebuddy.matcher.ElementMatchers.named;
 
 /**
  * Implementation of a component logger for media driver log events.
+ * <p>
+ * <b>决定"给 driver 装哪些插桩"</b>: 按配置里启用的事件码, 告诉 ByteBuddy 该把哪些 advice
+ * 织到 driver 的哪些方法上, 并在读取侧提供对应的 dissector.
+ * 一个事件都没启用时直接返回不做任何织入 —— 未开启日志的进程<b>零开销</b>.
+ * (archive / cluster 各有一份同构实现.)
  */
 @Versioned
 public class DriverComponentLogger implements ComponentLogger

@@ -24,10 +24,25 @@ import java.util.concurrent.TimeUnit;
 import static io.aeron.agent.ClusterEventCode.*;
 import static io.aeron.agent.ClusterEventLogger.LOGGER;
 
+/**
+ * ByteBuddy advice classes woven into cluster methods to emit events into the ring buffer.
+ * <p>
+ * cluster 事件的<b>插桩点</b>集合。每个内部类对应一类被拦截的 cluster 行为(选举状态变更、新任期、
+ * 会话开关...),用 ByteBuddy 的 {@code @Advice.OnMethodEnter} 织入到 cluster 的对应方法上——
+ * 被插桩的方法一进入就调这里,把参数编码成事件写进 {@code EVENT_RING_BUFFER}。
+ * <p>
+ * <b>为什么排障能看到"内部"信息</b>:这些 advice 织的是 {@code Election}/{@code ConsensusModuleAgent}
+ * 里那些<b>专为插桩预留的空钩子方法</b>(如 {@code Election.logStateChange(...)},由 {@code state()} 每次
+ * 状态转移末尾调用),于是无侵入地把 Raft 内部动作暴露出来。advice 必须极简且只写 ring buffer,重活留给读取侧 dissector。
+ */
 class ClusterInterceptor
 {
+    // 每个内部类 = 一个插桩点; 类名对应被拦截的目标. 被织入方法一进入就执行这里的 @Advice.OnMethodEnter,
+    // 拿到的参数就是原方法的实参, 原样转给 LOGGER 编码进 ring buffer(不做任何加工, 保持极简)
     static class ElectionStateChange
     {
+        // 织入 Election.logStateChange(...): 这是个专为插桩预留的空钩子, state() 每次状态转移末尾都调它.
+        // 抽出一个参数齐备、无副作用的空方法作织入缝(而非直接插桩复杂的 state()), 于是选举卡在哪个状态一目了然
         @Advice.OnMethodEnter
         static <E extends Enum<E>> void logStateChange(
             final int memberId,

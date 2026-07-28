@@ -24,6 +24,16 @@ import java.util.Properties;
 
 /**
  * A set of configuration options.
+ * <p>
+ * 事件插桩的<b>所有开关名与解析</b>集中在此——运维开事件追踪时对着这里配系统属性。要点:
+ * <ul>
+ *     <li>每个组件一对"启用/禁用"属性(driver/archive/cluster/name-resolution),值为逗号分隔的事件码、
+ *     或 {@code all}(全开)、driver 还有 {@code admin}(全开但排除 FRAME_IN/OUT 等高频帧事件);</li>
+ *     <li><b>禁用集在启用集之上做减法</b>:先 {@code all} 再 disable 掉几个,是精选事件的常用手法——
+ *     全开 FRAME_IN/OUT 事件量极大,足以压垮 ring buffer,生产上务必精选;</li>
+ *     <li>输出去向({@link #LOG_FILENAME})与滚动上限({@link #LOG_FILE_MAX_LENGTH})也在这。</li>
+ * </ul>
+ * 既可从系统属性读({@code fromSystemProperties}),也可从 agentmain 的 args 串解析,便于动态挂载时传参。
  */
 final class ConfigOption
 {

@@ -43,6 +43,27 @@ import static io.aeron.agent.EventConfiguration.EVENT_RING_BUFFER;
  * {@link DriverEventCode}. Events are recorded to an in-memory {@link org.agrona.concurrent.ringbuffer.RingBuffer}
  * which is consumed and appended asynchronous to a log as defined by the class {@link #READER_CLASSNAME_PROP_NAME}
  * which defaults to {@link EventLogReaderAgent}.
+ * <p>
+ * Aeron 最强的<b>运行时排障工具</b>:一个 Java Agent,用字节码织入(ByteBuddy)在 driver/archive/cluster
+ * 的关键方法上插桩,把内部事件(收发帧、状态转移、选举、录制/回放...)记录下来。<b>无需改代码、无需重启业务</b>,
+ * 靠 JVM 参数即可开启,这是它相对于日志埋点的价值。
+ * <p>
+ * 两种挂载:
+ * <ul>
+ *     <li><b>premain</b>(启动挂载):{@code -javaagent:aeron-agent.jar},进程启动前织入;</li>
+ *     <li><b>agentmain</b>(动态挂载):对<b>已在运行</b>的 JVM 用 attach API 注入,线上事后取证的关键——
+ *     发一个 STOP_COMMAND 又能动态卸载,不必重启。</li>
+ * </ul>
+ * <p>
+ * 数据流是<b>异步、低干扰</b>的:插桩点只把事件写进内存 {@link EventConfiguration#EVENT_RING_BUFFER}(无锁),
+ * 由独立的 {@link EventLogReaderAgent} 线程消费并输出(默认打到日志)。因此插桩几乎不拖慢热路径——
+ * 这对给延迟敏感的 driver 开插桩至关重要。
+ * <p>
+ * 开哪些事件由 {@link ConfigOption}/{@code EventConfiguration} 的系统属性控制(可按组件/事件码精选,
+ * 别全开——事件量可能压垮 ring buffer)。每个组件(driver/archive/cluster)有自己的
+ * {@code ComponentLogger} + {@code Interceptor} + {@code Dissector},经 {@code ServiceLoader} 发现。
+ * <p>
+ * 读输出时:{@code *EventDissector} 负责把二进制事件<b>解成人类可读文本</b>——那才是你在排障时看到的东西。
  */
 public final class EventLogAgent
 {
@@ -139,6 +160,8 @@ public final class EventLogAgent
             throw new IllegalStateException("agent already instrumented");
         }
 
+        // ServiceLoader 发现各组件的 logger(Driver/Archive/Cluster ComponentLogger),
+        // 每个 logger 知道自己那组类该在哪些方法上插桩
         final ArrayList<ComponentLogger> loggers = new ArrayList<>();
         for (final ComponentLogger componentLogger : ServiceLoader.load(ComponentLogger.class))
         {
@@ -154,11 +177,13 @@ public final class EventLogAgent
 
         final AgentBuilder initialAgentBuilder = agentBuilder;
 
+        // 每个 logger 按 configOptions 选中的事件, 往 agentBuilder 追加插桩规则
         for (final ComponentLogger componentLogger : loggers)
         {
             agentBuilder = componentLogger.addInstrumentation(agentBuilder, configOptions);
         }
 
+        // builder 没被任何 logger 改过 = 没配任何事件, 直接返回不装 transformer(零开销)
         if (initialAgentBuilder == agentBuilder)
         {
             return; // no log events configured
@@ -166,10 +191,12 @@ public final class EventLogAgent
 
         EventLogAgent.instrumentation = instrumentation;
 
+        // 织入: 对已加载的类做 retransform, 对之后加载的类在加载时 transform
         logTransformer = agentBuilder.installOn(instrumentation);
 
         EventLogAgent.loggers = loggers;
 
+        // 独立 daemon 线程跑 reader, 消费 ring buffer 并输出 —— 与被插桩的热路径异步解耦
         readerAgentRunner = new AgentRunner(
             new SleepingMillisIdleStrategy(SLEEP_PERIOD_MS),
             Throwable::printStackTrace,

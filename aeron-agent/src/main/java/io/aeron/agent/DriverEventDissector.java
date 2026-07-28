@@ -29,6 +29,10 @@ import static org.agrona.BitUtil.*;
  * Dissect encoded log events and append them to a provided {@link StringBuilder}.
  * <p>
  * <b>Note:</b>The event consumer of the log should be single threaded.
+ * <p>
+ * 三件套里 driver 的<b>读取端</b>: 把 {@code DriverEventLogger} 编进环形缓冲的二进制事件解成可读文本.
+ * 重活(拆帧头、格式化地址、拼字符串)全放在这里, 因为它跑在独立的读取线程上, 慢一点不影响 driver.
+ * 复用传入的 StringBuilder 与静态 flyweight, 稳态零分配.
  */
 final class DriverEventDissector
 {

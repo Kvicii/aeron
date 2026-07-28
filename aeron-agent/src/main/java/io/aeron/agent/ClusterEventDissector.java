@@ -25,6 +25,16 @@ import static io.aeron.agent.CommonEventDissector.dissectLogHeader;
 import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static org.agrona.BitUtil.*;
 
+/**
+ * Decodes binary cluster events from the ring buffer into human-readable log lines.
+ * <p>
+ * cluster 事件的<b>解码器</b>——把 {@link ClusterInterceptor} 写进 ring buffer 的二进制事件还原成
+ * 你在日志里看到的那一行文本。{@link EventLogReaderAgent} 按 templateId 找到这里,dissect 出
+ * memberId、任期、状态转移前后值等,加上 {@code [CLUSTER]} 前缀与时间戳输出。
+ * <p>
+ * <b>排障时真正读的就是这层输出。</b>生产者(interceptor)只管快写不管格式,格式化的重活全在这——
+ * 生产/消费的这种切分让插桩对热路径的开销压到最小。
+ */
 final class ClusterEventDissector
 {
     static final String CONTEXT = "CLUSTER";
