@@ -21,6 +21,16 @@ import io.aeron.exceptions.AeronException;
 /**
  * A means to capture a Cluster event of significance that does not require a stack trace, so it can be lighter-weight
  * and take up less space in a {@link org.agrona.concurrent.errors.DistinctErrorLog}.
+ * <p>
+ * 集群侧"记一笔但不抛栈"的载体, 继承 {@link AeronEvent} 故堆栈为空(填栈是构造异常的主要开销).
+ * 默认 {@link io.aeron.exceptions.AeronException.Category#WARN}: 语义上是事件而非崩溃.
+ * <p>
+ * 集群里的典型用法是交给 {@code countedErrorHandler().onError(...)} 或直接
+ * {@code errorLog.record(...)} —— 例如换主期间的超时、副本追赶失败、quorum 位置异常.
+ * 这些都属于"预期内、可能高频"的情况, 需要落到错误日志供排障, 但不该为它付堆栈的代价.
+ * <p>
+ * 少数地方也直接 {@code throw} 它: 此时它是一个带消息的控制流信号, 由上层的错误处理器接住记账,
+ * 排障时在 DistinctErrorLog 里看到的就是这条 message(没有栈, 靠 message 自带足够定位信息).
  */
 public class ClusterEvent extends AeronEvent
 {

@@ -17,6 +17,15 @@ package io.aeron.cluster.service;
 
 /**
  * Event to signal a change of active log to follow.
+ * <p>
+ * 共识模块 {@code joinLog} 指令的<b>暂存对象</b>: 收到指令时不能立即切换日志源
+ * （容器可能正消费日志到一半）, 于是先原样记下来, 等本轮到达安全点再执行.
+ * 因此它是个纯数据载体, 字段全 final, 无行为.
+ * <p>
+ * 字段里 {@code logPosition} 是新日志的起点, {@code maxLogPosition} 是终点——
+ * 重放场景下终点有限（读到即停）, 实时场景下为无穷大.
+ * {@code sessionId} 用于在订阅上认领正确的那条流, {@code role} 让容器知道切换后
+ * 该以何种角色运行（决定 egress 是真发还是 mock）.
  */
 class ActiveLogEvent
 {

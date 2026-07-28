@@ -24,6 +24,18 @@ import io.aeron.cluster.service.Cluster;
 import org.agrona.CloseHelper;
 import org.agrona.concurrent.CountedErrorHandler;
 
+/**
+ * 一次<b>本地日志重放</b>的过程对象: 把 Archive 里 [startPosition, stopPosition) 这段日志
+ * 重新喂给本节点的状态机（共识模块与各服务）, 使其追平到已落盘的位置.
+ * <p>
+ * 用在选举的 LEADER_REPLAY / FOLLOWER_REPLAY 两个状态: 节点重启或换届后,
+ * 日志已持久化的部分可能尚未被服务执行, 必须先补上这段才能对外服务.
+ * <p>
+ * 做法是让 Archive 把这段录制 replay 成一条<b>普通的 Aeron 流</b>, 本地订阅后
+ * 用与实时日志完全相同的 {@link LogAdapter} 消费——重放与实时走同一条代码路径,
+ * 这是保证"重放结果与当初实时执行的结果一致"的关键.
+ * replay 的 sessionId 由 Archive 分配, 订阅时按它精确匹配, 避免混入其他流.
+ */
 final class LogReplay
 {
     private final AeronArchive archive;

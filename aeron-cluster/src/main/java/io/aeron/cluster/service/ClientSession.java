@@ -23,11 +23,21 @@ import org.agrona.DirectBuffer;
 
 /**
  * Session representing a connected external client to the cluster.
+ * <p>
+ * 服务侧看到的客户端会话视图, 与共识模块内部的 {@code ClusterSession} 是同一个会话的两个面:
+ * 那边管认证与生命周期, 这边只暴露服务需要的东西——身份、principal、以及回消息的能力.
+ * <p>
+ * 服务在<b>每个节点</b>上都会看到全部会话（会话本身是复制状态的一部分）,
+ * 但只有 leader 上的 offer 会真正发出去.
  */
 public interface ClientSession
 {
     /**
      * Return value to indicate egress to a session is mocked out by the cluster when in follower mode.
+     * <p>
+     * follower 上 offer 的返回值: 假装成功（正数）而不真发. 这样业务代码在各节点上
+     * 执行路径完全一致——都"成功发送"——从而保持确定性; 真正的网络回包只由 leader 发出,
+     * 客户端也就不会收到 N 份重复响应.
      */
     long MOCKED_OFFER = 1;
 

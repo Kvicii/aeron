@@ -18,6 +18,18 @@ package io.aeron.cluster;
 import org.agrona.concurrent.status.AtomicCounter;
 import org.agrona.concurrent.status.CountersReader;
 
+/**
+ * 把 {@link ClusterControl} 与 {@link NodeControl} 两套开关抽象成同一组操作
+ * （查计数器 / 读当前状态 / CAS 拨动 / 判是否中性）.
+ * <p>
+ * 存在的意义是让 {@code ClusterTool} 那类运维代码只写一遍"拨开关并等它回到 NEUTRAL"的通用流程,
+ * 不必为集群级与节点级各写一份. 两个开关的 ToggleState 是<b>互不相关的枚举</b>,
+ * 无公共父类型, 故只能用泛型参数把它们统一起来.
+ * <p>
+ * 两个常量实现分别绑定到各自的枚举与计数器查找函数.
+ *
+ * @param <T> the toggle state enum type, e.g. {@link ClusterControl.ToggleState}.
+ */
 interface ToggleApplication<T extends Enum<T>>
 {
     T get(AtomicCounter counter);

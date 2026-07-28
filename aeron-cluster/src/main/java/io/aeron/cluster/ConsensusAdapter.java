@@ -45,6 +45,26 @@ import org.agrona.collections.ArrayUtil;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * 共识通道的<b>入站</b>解码分发器, 与出站的 {@link ConsensusPublisher} 严格对称.
+ * <p>
+ * 一个节点只有一条共识订阅, 集群里所有对端的共识消息都汇到这里, 按 SBE templateId
+ * 分发到 {@link ConsensusModuleAgent} 的对应 on* 回调（Agent 再按需转交 {@link Election}）.
+ * 消息大致分四类:
+ * <ul>
+ *     <li><b>选举</b>: CanvassPosition / RequestVote / Vote / NewLeadershipTerm;</li>
+ *     <li><b>日志复制</b>: AppendPosition / CommitPosition / CatchupPosition / StopCatchup;</li>
+ *     <li><b>关停</b>: TerminationPosition / TerminationAck;</li>
+ *     <li><b>外围节点</b>: BackupQuery / HeartbeatRequest / StandbySnapshot / ChallengeResponse,
+ *     来自 backup 与 standby 节点而非共识成员.</li>
+ * </ul>
+ * 所有 decoder 都是<b>复用的 flyweight</b>: 构造期各建一个, 每条消息只做 wrap 重新指向缓冲区,
+ * 热路径上零分配. 用 {@link FragmentAssembler} 包一层是因为 NewLeadershipTerm 等消息
+ * 可能超过 MTU 被分片, 需要先重组再解码.
+ * <p>
+ * schemaId 不匹配时先给扩展（{@link ConsensusModuleExtension}）一次机会——这是留给使用方
+ * 在共识通道上捎带自定义消息的扩展点; 扩展也不认则抛异常, 因为共识通道上不该出现无法理解的消息.
+ */
 class ConsensusAdapter implements FragmentHandler, AutoCloseable
 {
     static final int FRAGMENT_LIMIT = 10;
@@ -183,6 +203,8 @@ class ConsensusAdapter implements FragmentHandler, AutoCloseable
                     messageHeaderDecoder.blockLength(),
                     messageHeaderDecoder.version());
 
+                // 老版本节点不发 commitPosition 字段, 解出的是 SBE 的 null 值,
+                // 需转成 NULL_POSITION 语义, 否则会被当成一个真实(且极大)的位置. 下面 flags 同理.
                 final long rawCommitPosition = newLeadershipTermDecoder.commitPosition();
                 final long commitPosition =
                     NewLeadershipTermDecoder.commitPositionNullValue() == rawCommitPosition ?

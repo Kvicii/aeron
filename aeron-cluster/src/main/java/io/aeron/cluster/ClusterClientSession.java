@@ -19,6 +19,15 @@ import io.aeron.Publication;
 
 /**
  * Representation of a client session to an Aeron Cluster for use in an {@link ConsensusModuleExtension}.
+ * <p>
+ * 会话在<b>共识模块侧</b>暴露给扩展的只读视图, 实现类是 {@link ClusterSession}.
+ * 与服务侧的 {@link io.aeron.cluster.service.ClientSession} 是同一个会话的两个面, 但用途不同:
+ * 服务侧那个面向业务, 提供回消息的能力; 这一面服务于扩展, 因而暴露的是
+ * {@code responsePublication} 与活跃时间这类<b>连接层</b>细节.
+ * <p>
+ * 扩展拿到它可以直接往客户端发自定义消息（绕开日志, 因而不参与共识——
+ * 这类回包只应携带无需一致性保证的内容）.
+ *
  * @see ConsensusModuleControl#getClientSession(long)
  * @see ConsensusModuleControl#closeClusterSession(long)
  */

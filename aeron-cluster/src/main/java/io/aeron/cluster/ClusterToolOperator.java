@@ -74,6 +74,19 @@ import static org.agrona.Strings.isEmpty;
 /**
  * Actions for an operator tool to control cluster.
  * This class is used by {@link ClusterTool} by Aeron but also allows to be used / extended by other tools.
+ * <p>
+ * {@link ClusterTool} 每条命令的<b>真正实现</b>,拆出来是为了让使用方能继承定制自己的运维工具。
+ * 返回 int 即进程退出码:{@link #SUCCESS}(0)成功,{@link #FAILURE}(-1)失败——脚本按此判断。
+ * <p>
+ * 三种落地手段,决定了每条命令能不能在节点停止时用:
+ * <ul>
+ *     <li><b>读 mark file</b>({@code ClusterMarkFile}):describe/pid/errors/list-members 等,
+ *     纯读磁盘,节点死活都能查;</li>
+ *     <li><b>拨 toggle 计数器</b>({@link #toggleClusterState}/{@code toggleNodeState}):
+ *     snapshot/suspend/resume/shutdown/abort 等,写共享内存的控制开关让运行中的 leader 执行,
+ *     <b>节点必须活着</b>,且用 CAS 拨动——拨不动(非 NEUTRAL)会失败返回,不会强改;</li>
+ *     <li><b>直接改 recording.log 文件</b>(sort/seed/invalidate):修复类,<b>须在节点停止时做</b>。</li>
+ * </ul>
  *
  * @see ClusterTool
  */
@@ -140,9 +153,12 @@ public class ClusterToolOperator
      */
     protected int recoveryPlan(final PrintStream out, final File clusterDir, final int serviceCount)
     {
+        // 要连 Archive: 恢复计划里日志段的起止位置得去 Archive 查真实录制范围(见 RecordingLog.createRecoveryPlan).
+        // 因此这条命令**需要 Archive 在跑**, 而单纯打 recording-log 只读文件、不连 Archive
         try (AeronArchive archive = AeronArchive.connect(new AeronArchive.Context().clientName("cluster-tool"));
             RecordingLog recordingLog = new RecordingLog(clusterDir, false))
         {
+            // 打印"从哪份快照起、再重放哪段日志"——排查节点起不来时先看这个算得对不对
             out.println(recordingLog.createRecoveryPlan(archive, serviceCount, Aeron.NULL_VALUE));
         }
         return SUCCESS;
@@ -176,6 +192,8 @@ public class ClusterToolOperator
         try (RecordingLog recordingLog = new RecordingLog(clusterDir, false))
         {
             entries = recordingLog.entries();
+            // 已经有序就返回 FAILURE(-1) —— 这里 FAILURE 不代表出错, 而是"没做任何改动",
+            // 因为调用方靠退出码区分"是否改写了文件"
             if (isRecordingLogSorted(entries))
             {
                 return FAILURE;
@@ -205,6 +223,8 @@ public class ClusterToolOperator
         try (RecordingLog recordingLog = new RecordingLog(clusterDir, false))
         {
             entries = recordingLog.entries();
+            // 倒着找最近一份有效的**共识模块**快照(SERVICE_ID = -1, 它排在整组末尾),
+            // 以它为新 recording.log 的唯一起点 —— 用于日志损坏后从快照重建、丢弃其后的日志
             for (int i = entries.size() - 1; i >= 0; i--)
             {
                 final RecordingLog.Entry entry = entries.get(i);
@@ -230,12 +250,15 @@ public class ClusterToolOperator
             throw new UncheckedIOException(ex);
         }
 
+        // 没找到有效快照: 新 recording.log 直接清空(从零重录)
         if (Aeron.NULL_VALUE == snapshotIndex)
         {
             updateRecordingLog(clusterDir, Collections.emptyList());
         }
         else
         {
+            // 从共识模块快照(-1)起, 按 serviceId 递增收齐**同一组**的各服务快照条目, 断链即停 ——
+            // 这一组恰好是一次完整快照(与 RecordingLog.addSnapshots 的组语义一致)
             final List<RecordingLog.Entry> truncatedEntries = new ArrayList<>();
             int serviceId = ConsensusModule.Configuration.SERVICE_ID;
             for (int i = snapshotIndex; i >= 0; i--)
@@ -243,6 +266,7 @@ public class ClusterToolOperator
                 final RecordingLog.Entry entry = entries.get(i);
                 if (RecordingLog.isValidSnapshot(entry) && entry.serviceId == serviceId)
                 {
+                    // termBaseLogPosition/logPosition 归零: 新日志以这份快照为原点从头计位
                     truncatedEntries.add(new RecordingLog.Entry(
                         entry.recordingId,
                         entry.leadershipTermId,
@@ -261,6 +285,7 @@ public class ClusterToolOperator
                     break;
                 }
             }
+            // 倒着收的, 写回前翻正成 [共识模块, 服务0, 服务1, ...] 顺序
             Collections.reverse(truncatedEntries);
 
             updateRecordingLog(clusterDir, truncatedEntries);
@@ -282,9 +307,12 @@ public class ClusterToolOperator
         {
             try (ClusterMarkFile markFile = openMarkFile(clusterDir))
             {
+                // 一条命令聚合三处错误日志: 共识模块 mark file、其指向的 driver、以及各服务容器.
+                // 排障时不用分别去三个地方翻 —— 这是"errors"命令最省事的地方
                 printTypeAndActivityTimestamp(out, markFile);
                 printErrors(out, markFile);
 
+                // mark file 里记着 aeron 目录, 顺藤摸到 driver 的错误日志
                 final String aeronDirectory = markFile.decoder().aeronDirectory();
                 out.println();
                 printDriverErrors(out, aeronDirectory);
@@ -451,6 +479,8 @@ public class ClusterToolOperator
                 final MutableLong nodeRoleCounter = new MutableLong(-1);
                 final MutableLong electionStateCounter = new MutableLong(-1);
 
+                // 不发消息, 直接读**共享内存计数器**: 连上 aeron 目录, 扫计数器拿角色与选举状态.
+                // 这是"零通信观测"——节点不必配合, 也不占它的处理线程
                 try (Aeron aeron = Aeron.connect(new Aeron.Context().aeronDirectoryName(aeronDirectoryName)))
                 {
                     final CountersReader countersReader = aeron.countersReader();
@@ -469,6 +499,8 @@ public class ClusterToolOperator
                         });
                 }
 
+                // 两个条件都要: 角色是 LEADER **且**选举已结束(CLOSED). 选举中的候选者角色可能
+                // 短暂为 LEADER 但还没真正掌权, 只看角色会误判
                 if (nodeRoleCounter.get() == Cluster.Role.LEADER.code() &&
                     electionStateCounter.get() == ElectionState.CLOSED.code())
                 {
@@ -585,6 +617,8 @@ public class ClusterToolOperator
             }
         };
 
+        // 与 isLeader 的"纯读计数器"不同, list-members 需要**发查询等回包**: 建一对 pub/sub 到节点的
+        // 控制通道, 发 ClusterMembersQuery, 靠 correlationId 匹配响应. 因此节点必须活着且能回
         try (Aeron aeron = Aeron.connect(new Aeron.Context().aeronDirectoryName(controlProperties.aeronDirectoryName));
             ClusterControlAdapter clusterControlAdapter = new ClusterControlAdapter(
                 aeron.addSubscription(controlProperties.controlChannel, controlProperties.serviceStreamId), listener);
@@ -596,6 +630,7 @@ public class ClusterToolOperator
             final long correlationId = aeron.nextCorrelationId();
             id.set(correlationId);
 
+            // 阶段 1: 等 pub/sub 与节点建连(有可用窗口且订阅已 bound)
             while (!clusterControlAdapter.isBound() && publication.availableWindow() <= 0)
             {
                 if (System.currentTimeMillis() > deadlineMs)
@@ -605,6 +640,7 @@ public class ClusterToolOperator
                 Thread.yield();
             }
 
+            // 阶段 2: 发出查询(可能因背压重试)
             while (!consensusModuleProxy.clusterMembersQuery(correlationId))
             {
                 if (System.currentTimeMillis() > deadlineMs)
@@ -614,6 +650,7 @@ public class ClusterToolOperator
                 Thread.yield();
             }
 
+            // 阶段 3: poll 响应, 直到 listener 用匹配的 correlationId 把 id 清回 NULL(即已收到本次回包)
             while (NULL_VALUE != id.get())
             {
                 if (0 == clusterControlAdapter.poll())
@@ -737,6 +774,8 @@ public class ClusterToolOperator
      */
     protected int invalidateLatestSnapshot(final File clusterDir, final PrintStream out)
     {
+        // 只在 recording.log 里给最新快照打作废位, **不删 Archive 里的录制** —— 重启后自动退回上一份快照
+        // 并重放其后日志. 快照可疑/损坏时的回退手段, 可逆(作废位随时能清). 无更早快照可退则返回 FAILURE
         try (RecordingLog recordingLog = new RecordingLog(clusterDir, false))
         {
             final boolean result = recordingLog.invalidateLatestSnapshot();
@@ -789,6 +828,8 @@ public class ClusterToolOperator
             .controlRequestChannel("aeron:ipc")
             .controlResponseChannel("aeron:ipc");
 
+        // 快照本身是一段 Archive 录制, 所以"看快照内容"= 请 Archive 把它 replay 出来再解码.
+        // 复用正常恢复那套 ConsensusModuleSnapshotAdapter, 只是把 Listener 换成打印版
         try (Aeron aeron = Aeron.connect(new Aeron.Context().aeronDirectoryName(properties.aeronDirectoryName));
             AeronArchive archive = AeronArchive.connect(archiveCtx.aeron(aeron)))
         {
@@ -798,6 +839,7 @@ public class ClusterToolOperator
             final String replayChannel = ChannelUri.addSessionId(toolChannel, sessionId);
             try (Subscription subscription = aeron.addSubscription(replayChannel, toolStreamId))
             {
+                // 按 sessionId 等 replay 流的 Image 到达
                 Image image;
                 while ((image = subscription.imageBySessionId(sessionId)) == null)
                 {
@@ -1003,6 +1045,8 @@ public class ClusterToolOperator
     }
 
     @SuppressWarnings("MethodLength")
+    // 所有"控制指令"的公共实现: 定位运行中节点的控制 toggle 计数器并拨动它.
+    // isLeaderRequired 区分集群级(仅 leader)与节点级开关. 是排障时理解"为什么命令没生效"的关键
     <T extends Enum<T>> boolean toggleState(
         final PrintStream out,
         final File clusterDir,
@@ -1038,6 +1082,8 @@ public class ClusterToolOperator
 
         final String prefix = "Member [" + clusterMembership.memberId + "]: ";
 
+        // 集群级开关只对 leader 生效: 对着 follower 目录跑 snapshot/shutdown 会在这里直接拒绝.
+        // 排障常见坑 —— 命令要发给 leader 的目录, 先用 list-members/is-leader 确认谁是 leader
         if (isLeaderRequired && clusterMembership.leaderMemberId != clusterMembership.memberId)
         {
             out.println(prefix + "Current node is not the leader (leaderMemberId = " +
@@ -1063,6 +1109,7 @@ public class ClusterToolOperator
                 return false;
             }
 
+            // 状态前置检查: 如 snapshot 要求当前是 ACTIVE. 状态不对直接拒绝, 避免在错误时机拨开关
             if (expectedState != moduleState)
             {
                 out.println(prefix + "Unable to " + targetState + " as the state of the consensus module is " +
@@ -1077,6 +1124,8 @@ public class ClusterToolOperator
                 return false;
             }
 
+            // 用 CAS 从 NEUTRAL 拨到目标动作(见 ClusterControl.ToggleState.toggle). 拨不动说明
+            // 上一个动作还没被节点处理完(toggle 非 NEUTRAL), 直接失败, **绝不覆盖**
             if (!toggleApplication.apply(controlToggle, targetState))
             {
                 out.println(prefix + "Failed to apply " + targetState + ", current toggle value = " +
@@ -1090,6 +1139,8 @@ public class ClusterToolOperator
                 final long deadlineMs = System.currentTimeMillis() + toggleTimeoutMs;
                 T currentState = null;
 
+                // 等 toggle 被节点拨回 NEUTRAL —— 这就是"动作已执行完"的信号(见 ClusterControl 握手).
+                // 超时未回 NEUTRAL 即视为动作未完成
                 do
                 {
                     Thread.yield();

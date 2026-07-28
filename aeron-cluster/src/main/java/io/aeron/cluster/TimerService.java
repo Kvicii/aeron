@@ -17,6 +17,25 @@ package io.aeron.cluster;
 
 /**
  * Timer service providing API to schedule timers in the Cluster.
+ * <p>
+ * 集群定时器的抽象. 与普通定时器最大的不同: <b>到期不等于生效</b>.
+ * {@link TimerHandler#onTimerEvent(long)} 的实现（{@code ConsensusModuleAgent}）会把到期事件
+ * 先<b>追加进 Raft 日志</b>, 复制并提交后各节点才在同一日志位置一起触发.
+ * 这样服务侧看到的定时器回调在所有节点上顺序与时刻完全一致, 状态机才不会分叉.
+ * <p>
+ * 由此推出两条容易忽略的设计:
+ * <ul>
+ *     <li>{@code onTimerEvent} 返回 {@code false} 时该定时器<b>保持未到期</b>下轮重试——
+ *     日志写入可能因背压失败, 此时绝不能当作已触发丢弃;</li>
+ *     <li>{@link #poll(long)} 的时间参数是<b>集群时间</b>而非本机时钟, 由 leader 赋予并随日志复制;
+ *     {@link #currentTime(long)} 用于让依赖时间推进的实现（如时间轮）同步这个外部时钟.</li>
+ * </ul>
+ * <p>
+ * 定时器是复制状态的一部分, 故须能进快照（{@link #snapshot}）, 恢复时逐个重新装载.
+ * <p>
+ * 两种实现按场景取舍: {@link PriorityHeapTimerService} 用小顶堆, 精确按时刻排序,
+ * 适合定时器数量不大或到期时刻分散; {@link WheelTimerService} 用时间轮, 增删 O(1),
+ * 适合海量定时器但有时间精度上的粒度. 由 {@link TimerServiceSupplier} 在启动时选定.
  */
 public interface TimerService
 {

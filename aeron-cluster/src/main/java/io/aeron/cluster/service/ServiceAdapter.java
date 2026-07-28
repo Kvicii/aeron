@@ -23,6 +23,15 @@ import io.aeron.logbuffer.Header;
 import org.agrona.CloseHelper;
 import org.agrona.DirectBuffer;
 
+/**
+ * 服务容器侧接收共识模块指令的解码分发器, 与共识模块的 {@code ServiceProxy} 配对.
+ * 收三类指令: {@code JoinLog}（切换日志源）、{@code RequestServiceAck}（要求在某位置确认）、
+ * {@code ServiceTerminationPosition}（在某位置停机）.
+ * <p>
+ * {@code FRAGMENT_LIMIT} 定为 1 是刻意的: 这些指令<b>每条都会改变容器状态</b>
+ * （切流、停机）, 一轮处理一条才能在每条之后重新评估状态; 批量消费会让后一条作用在
+ * 前一条尚未生效的中间态上.
+ */
 final class ServiceAdapter implements AutoCloseable
 {
     private static final int FRAGMENT_LIMIT = 1;

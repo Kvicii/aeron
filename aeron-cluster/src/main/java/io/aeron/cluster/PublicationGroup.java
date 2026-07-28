@@ -26,6 +26,22 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import static io.aeron.CommonContext.ENDPOINT_PARAM_NAME;
 
+/**
+ * 一组候选 endpoint 上的 Publication, 一次只保持<b>一条</b>连接, 失败时轮转到下一个.
+ * <p>
+ * 用于"对端是一组等价节点、连上哪个都行"的场景（如 backup 连集群里任一成员）:
+ * {@link #next(Aeron)} 关掉当前连接、按游标取下一个 endpoint 重建, 反复调用即完成轮询重试.
+ * <p>
+ * 两个配套动作:
+ * <ul>
+ *     <li>{@link #closeAndExcludeCurrent()} 把当前 endpoint 记入排除位, 后续轮转会跳过它——
+ *     用于已确认该节点不合用（例如它不是 leader）时, 免得每圈都白试一次;</li>
+ *     <li>{@link #shuffle()} 用 Fisher-Yates 就地打乱 endpoint 数组并清空排除位.
+ *     打乱是为了让多个客户端不按同一顺序尝试, 避免一窝蜂压向列表里的第一个节点.</li>
+ * </ul>
+ *
+ * @param <P> type of the {@link Publication} managed by this group.
+ */
 class PublicationGroup<P extends Publication> implements AutoCloseable
 {
     private final String[] endpoints;

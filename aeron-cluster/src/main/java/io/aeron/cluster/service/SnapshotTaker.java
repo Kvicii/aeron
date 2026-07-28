@@ -31,6 +31,18 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Base class of common functions required to take a snapshot of cluster state.
+ * <p>
+ * 快照写入的公共基类. 快照在 Aeron Cluster 里不是一个文件, 而是<b>一条被 Archive 录制的流</b>:
+ * 状态被编码成消息 offer 进 publication, Archive 在旁录成 recording,
+ * 于是"写快照"复用了日志那一整套零拷贝写入与持久化机制, 无需额外的文件格式与 IO 代码.
+ * <p>
+ * 本类负责首尾的 {@code SnapshotMarker}: BEGIN 与 END 各一条, 中间是子类写的实际内容.
+ * 这对标记是<b>完整性判据</b>——恢复时读到 END 才认为这份快照可用,
+ * 写到一半崩溃的快照缺 END, 自然被弃用（配合 {@code RecordingLog} 里"共识模块条目最后写"的约定,
+ * 构成两层完整性保护）.
+ * <p>
+ * 打快照可能持续很久且会被背压, 因此重试时必须调用 {@code idleStrategy} 并顺带驱动
+ * Aeron 客户端的 conductor（{@code aeronAgentInvoker}）, 否则客户端会因长时间未被驱动而超时.
  */
 public class SnapshotTaker
 {

@@ -26,12 +26,23 @@ import org.agrona.DirectBuffer;
  * Interface for consuming messages coming from the cluster that also include administrative events in a controlled
  * fashion like {@link io.aeron.logbuffer.ControlledFragmentHandler}. Only session messages may be
  * controlled in consumption, other are consumed via {@link io.aeron.logbuffer.ControlledFragmentHandler.Action#COMMIT}.
+ * <p>
+ * {@link EgressListener} 的受控版本, 唯一区别是 {@code onMessage} 有返回值.
+ * 应用处理不过来时返回 {@code ABORT}: 这一帧不算消费, 位置不推进, 下轮 poll 原样再来一次 ——
+ * 背压顶回集群侧, 而不是在客户端攒一个无界队列.
+ * <p>
+ * "受控"只对会话消息生效: onSessionEvent / onNewLeader / onAdminResponse 都是 void,
+ * {@link ControlledEgressAdapter} 分发完它们后固定落到 {@code CONTINUE}(与上面 javadoc 写的 COMMIT
+ * 略有出入, 差别仅在位置何时提交), 所以这几类事件无法重投, 必须一次处理完.
  */
 @FunctionalInterface
 public interface ControlledEgressListener
 {
     /**
      * Message event returned from the clustered service.
+     * <p>
+     * 返回 {@code ABORT} 的前提是本方法<b>可重入</b>: 同一条消息会被重新解码再送一次,
+     * 所以决定 ABORT 之前不能已经改了自己的状态, 否则重投时会重复处理.
      *
      * @param clusterSessionId to which the message belongs.
      * @param timestamp        at which the correlated ingress was sequenced in the cluster.

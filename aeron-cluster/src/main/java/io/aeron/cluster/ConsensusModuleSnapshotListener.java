@@ -20,6 +20,14 @@ import org.agrona.DirectBuffer;
 
 import java.util.concurrent.TimeUnit;
 
+/**
+ * 共识模块快照的<b>加载回调</b>. {@link ConsensusModuleSnapshotAdapter} 负责解码,
+ * 本接口负责把解出的每一项装回内存, 主实现是 {@code ConsensusModuleAgent}.
+ * <p>
+ * 每个回调都额外带上原始的 {@code buffer/offset/length}, 而不只给解好的字段——
+ * 这是留给旁路消费者的口子: {@code ConsensusModuleSnapshotPrinter} 之类的诊断工具
+ * 可以拿原始字节做别的事（打印、转储、校验）, 无需再解一遍.
+ */
 interface ConsensusModuleSnapshotListener
 {
     void onLoadBeginSnapshot(int appVersion, TimeUnit timeUnit, DirectBuffer buffer, int offset, int length);

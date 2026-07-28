@@ -23,6 +23,17 @@ import org.agrona.collections.ArrayUtil;
 
 import static io.aeron.cluster.ClusterSession.MAX_ENCODED_MEMBERSHIP_QUERY_LENGTH;
 
+/**
+ * 客户端<b>出口</b>（egress）的编码发送器, 与 {@link IngressAdapter} 方向相反.
+ * <p>
+ * 只负责集群主动发给客户端的<b>控制类事件</b>: 会话事件（OK / 错误 / REDIRECT）、认证质询、
+ * 换主通知、管理请求应答. 业务响应不走这里——那是服务容器经
+ * {@code ClientSession.offer} 直接发出的.
+ * <p>
+ * 发送模板与 {@link ConsensusPublisher} 一致（tryClaim 就地编码 + 有限次重试）,
+ * 差别在于这里的目标是<b>单个会话</b>的回程 publication, 且一律返回 boolean:
+ * 发不出去时会话保留 pending 标记, 下一轮重试, 因此绝不阻塞共识线程.
+ */
 class EgressPublisher
 {
     private static final int SEND_ATTEMPTS = 3;
@@ -104,6 +115,7 @@ class EgressPublisher
         return false;
     }
 
+    // 换主通知: 带上全部成员的 ingress 端点列表, 客户端据此改连新 leader 而无需重新发现集群.
     boolean newLeader(
         final ClusterSession session,
         final long leadershipTermId,

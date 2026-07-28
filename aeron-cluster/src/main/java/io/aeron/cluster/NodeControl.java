@@ -29,6 +29,15 @@ import java.io.File;
 /**
  * Toggle control {@link ToggleState}s for a cluster node such as {@link ToggleState#REPLICATE_STANDBY_SNAPSHOT}.
  * This can only be applied to individual nodes and does not apply across the cluster.
+ * <p>
+ * <b>节点级</b>运维开关, 与集群级的 {@link ClusterControl} 机制相同（共享内存计数器 + CAS 握手）,
+ * 区别在作用域: 这里的动作<b>只影响本节点</b>, 不写日志也不需要共识, 因此
+ * 对 leader 与 follower 都有效——正因为它不改变复制状态, 各节点独立执行不会造成分叉.
+ * <p>
+ * 上游的两个动作都是本地维护性质的: 复制备节点快照、校验 recording log 与实际录制是否对得上.
+ * 本 fork 另用 INACTIVE/REACTIVE 一对实现 hpm-framework 的节点<b>停驻与重新激活</b>
+ * （拨到 INACTIVE 使节点退出共识进入 QUITTING, 拨到 REACTIVE 再静默选举回到 ACTIVE）,
+ * 处理逻辑见 {@code ConsensusModuleAgent.checkNodeControlToggle}.
  */
 public final class NodeControl
 {
@@ -36,6 +45,9 @@ public final class NodeControl
      * Toggle states for controlling the cluster node once it has entered the active state after initialising.
      * The toggle can only we switched into a new state from {@link #NEUTRAL} and will be reset by the
      * {@link ConsensusModule} once the triggered action is complete.
+     * <p>
+     * 与 {@link ClusterControl.ToggleState} 不同, 这里没有 RESUME 那类特例,
+     * 一律只允许从 NEUTRAL 起 CAS; 动作完成后同样由共识模块拨回 NEUTRAL 作为完成信号.
      */
     public enum ToggleState
     {

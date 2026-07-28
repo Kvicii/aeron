@@ -19,6 +19,13 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Supplier of {@link TimerService} implementations to be used by the {@link ConsensusModule}.
+ * <p>
+ * 定时器实现的选型入口, 启动时由 {@code ConsensusModule.Context} 调用一次.
+ * 做成工厂而非直接注入实例, 是因为 {@link TimerService} 需要在构造时就绑定
+ * {@link TimerService.TimerHandler}（即共识模块本身）与集群时间单位, 而这两者要等模块构造到一半才有.
+ * <p>
+ * <b>选型必须全集群一致</b>: 两种实现的到期顺序语义不同（见各自类注释）,
+ * 不同节点用不同实现会导致状态机分叉.
  */
 @FunctionalInterface
 public interface TimerServiceSupplier

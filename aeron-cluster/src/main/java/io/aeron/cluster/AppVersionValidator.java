@@ -22,6 +22,12 @@ import org.agrona.SemanticVersion;
  * {@link org.agrona.SemanticVersion} major version for checking compatibility.
  * <p>
  * A custom policy can be supplied by implementing {@link VersionValidator}.
+ * <p>
+ * 默认版本兼容策略: <b>只比 major 位</b>, minor 与 patch 不同仍视为兼容,
+ * 因而支持 minor 级别的滚动升级. 前提是业务遵守"minor 升级不改变日志解释"这一约定——
+ * 若破坏了它, 校验放行反而使分叉悄然发生.
+ * <p>
+ * 无状态且不可变, 故用单例 {@link #SEMANTIC_VERSIONING_VALIDATOR} 避免分配, 构造器私有.
  */
 public final class AppVersionValidator implements VersionValidator
 {

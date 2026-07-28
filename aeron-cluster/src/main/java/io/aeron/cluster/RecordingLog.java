@@ -91,6 +91,32 @@ import static org.agrona.BitUtil.*;
  *  +---------------------------------------------------------------+
  * </pre>
  * <p>The reserved bit on the entry type indicates whether the entry was marked invalid.</p>
+ * <p>
+ * 集群的<b>持久化元数据目录</b>, 落地为集群目录下的 {@code recording.log} 文件.
+ * 它本身<em>不存日志内容</em>——真正的 Raft 日志条目由 Archive 录制成 recording,
+ * 这里只记"第 N 个任期的日志录在哪个 recordingId 上"和"某个位置上打过快照".
+ * 这就是 Aeron Cluster 复用 Archive 做日志持久化、自身几乎不写存储代码的关键.
+ * <p>
+ * 两类条目:
+ * <ul>
+ *     <li>{@link #ENTRY_TYPE_TERM}: 一个任期的日志录制. 关键是区分两个位置——
+ *     {@code termBaseLogPosition} 是该任期<b>起点</b>的全局日志位置（上一任期结束处）,
+ *     {@code logPosition} 是该任期<b>终点</b>的位置; 任期还在进行时终点为
+ *     {@link Aeron#NULL_VALUE}, 直到下一任期开始才由 {@link #commitLogPosition} 补写.
+ *     因此"最后一条 TERM 条目的 logPosition 为 NULL"是正常状态, 表示该任期未封口.</li>
+ *     <li>{@link #ENTRY_TYPE_SNAPSHOT}: 某个日志位置上的状态快照. 一次快照会写
+ *     <b>一组</b>条目: 共识模块自己一条（serviceId = {@link ConsensusModule.Configuration#SERVICE_ID}, 即 -1）,
+ *     外加每个服务各一条; 整组共享同一 leadershipTermId 与 logPosition, 缺一不可用
+ *     （{@link #addSnapshots} 会校验完整性）. 另有 {@link #ENTRY_TYPE_STANDBY_SNAPSHOT}
+ *     表示快照存在<em>别的机器</em>的 Archive 上, 故额外带 archiveEndpoint.</li>
+ * </ul>
+ * <p>
+ * 恢复时的"最新状态" = 最近一份完整快照 + 快照之后追加的日志尾巴, 由
+ * {@link #createRecoveryPlan} 组装成 {@link RecoveryPlan}.
+ * <p>
+ * 条目<b>只追加不删除</b>: 需要作废时把类型字段的最高位（{@link #ENTRY_TYPE_INVALID_FLAG}）置 1
+ * 原地改写 4 字节即可（见 {@link #invalidateEntry}）, 既保留了审计痕迹, 又避免了重写整个文件.
+ * 每条记录按 64 字节对齐, 保证原地改写落在单个缓存行内且不跨扇区.
  */
 public final class RecordingLog implements AutoCloseable
 {
@@ -111,11 +137,16 @@ public final class RecordingLog implements AutoCloseable
 
         /**
          * The log position at the base of the leadership term.
+         * <p>
+         * 任期起点的全局日志位置, 等于上一任期的终点. 注意是全局位置而非任期内偏移.
          */
         public final long termBaseLogPosition;
 
         /**
          * Position the log has reached for the entry.
+         * <p>
+         * TERM 条目为任期终点位置, 任期尚未结束时为 {@link Aeron#NULL_VALUE}（待 commitLogPosition 补写）;
+         * SNAPSHOT 条目为打快照时刻的日志位置, 一次快照的整组条目此值相同, 是分组的依据.
          */
         public final long logPosition;
 
@@ -446,6 +477,10 @@ public final class RecordingLog implements AutoCloseable
 
     /**
      * The flag used to determine if the entry has been marked with invalid.
+     * <p>
+     * 作废标记占类型字段的符号位: 置 1 即整个 int 变负, 因此读取时用
+     * {@code type = entryType & ~ENTRY_TYPE_INVALID_FLAG} 还原真实类型,
+     * 用 {@code (entryType & ENTRY_TYPE_INVALID_FLAG) == 0} 判有效（见 captureEntriesFromBuffer）.
      */
     public static final int ENTRY_TYPE_INVALID_FLAG = 1 << 31;
 
@@ -498,6 +533,14 @@ public final class RecordingLog implements AutoCloseable
 
     private static final int RECORD_ALIGNMENT = 64;
 
+    // 条目排序规则(决定了后续所有"倒着扫"的查找逻辑能否成立), 依次比较:
+    //   1) leadershipTermId  2) termBaseLogPosition
+    //   3) 类型: 同一任期内 TERM 排在 SNAPSHOT 之前(快照总是发生在任期开始之后)
+    //   4) TERM 之间按写入顺序 entryIndex; SNAPSHOT 之间先按 logPosition
+    //   5) 同一次快照的一组条目按 serviceId **倒序** —— serviceId 大的在前,
+    //      共识模块(-1)最小故排在整组最后.
+    // 第 5 条是关键: 正因为共识模块条目落在组尾, getLatestSnapshot 倒扫先遇到它,
+    // 再用 i-(serviceId+1) 就能直接定位同组内任一服务的条目, 无需二次扫描.
     private static final Comparator<Entry> ENTRY_COMPARATOR =
         (Entry e1, Entry e2) ->
         {
@@ -548,8 +591,12 @@ public final class RecordingLog implements AutoCloseable
     private final FileChannel fileChannel;
     private final ByteBuffer byteBuffer = ByteBuffer.allocateDirect(MAX_ENTRY_LENGTH).order(LITTLE_ENDIAN);
     private final UnsafeBuffer buffer = new UnsafeBuffer(byteBuffer);
+    // 全量条目的内存镜像, 始终按 ENTRY_COMPARATOR 有序; 文件是真相, 这里是查询用的缓存.
     private final ArrayList<Entry> entriesCache = new ArrayList<>();
+    // 任期 id -> 该任期 TERM 条目在 entriesCache 中的下标, 把按任期查找降到 O(1);
+    // 条目被作废时同步移除该键, 所以"在 map 里"等价于"是有效任期".
     private final Long2LongHashMap cacheIndexByLeadershipTermIdMap = new Long2LongHashMap(NULL_VALUE);
+    // 已作废快照的下标集合, 供后续判断能否恢复(restoreInvalidSnapshot)时使用.
     private final IntArrayList invalidSnapshots = new IntArrayList();
 
     /**
@@ -641,6 +688,9 @@ public final class RecordingLog implements AutoCloseable
      */
     public void reload()
     {
+        // 从文件重建全部内存索引: 顺序读满 4KB 缓冲 -> 切出完整条目 -> 排序 -> 重建两张索引.
+        // 之所以读完再排序, 是因为文件里的物理顺序是"追加顺序", 而查询需要的是
+        // ENTRY_COMPARATOR 定义的逻辑顺序(任期/位置/服务), 两者并不一致.
         entriesCache.clear();
         cacheIndexByLeadershipTermIdMap.clear();
         invalidSnapshots.clear();
@@ -759,6 +809,11 @@ public final class RecordingLog implements AutoCloseable
 
     /**
      * Get the latest snapshot {@link Entry} in the log.
+     * <p>
+     * 倒着扫直到遇见最近一次快照的<b>共识模块条目</b>（serviceId = -1, 按排序规则它位于整组末尾）.
+     * 若要的就是共识模块的, 直接返回; 否则同组内服务 k 的条目固定在其前方第 {@code k + 1} 个位置,
+     * 即 {@code i - (serviceId + 1)}, 一次下标运算就能取到, 无需再扫.
+     * 若该位置上的条目不是期望的服务或已作废（说明这组快照不完整）, 则继续往前找更早的一组.
      *
      * @param serviceId for the snapshot.
      * @return the latest snapshot {@link Entry} in the log or null if no snapshot exists.
@@ -792,6 +847,14 @@ public final class RecordingLog implements AutoCloseable
 
     /**
      * Invalidate the last snapshot taken by the cluster so that on restart it can revert to the previous one.
+     * <p>
+     * 运维手段: 当最新快照被怀疑损坏或需要回退时, 把它整组标为无效, 重启后自动退回上一份快照
+     * 并重放其后的日志（对应 {@code ClusterTool} 的 snapshot 回退操作）.
+     * <p>
+     * 分两步: 先倒扫找出 logPosition 最大的那些共识模块快照条目（同一位置可能因重复打快照有多条,
+     * 故用 indices 收集而非只记一个）; 再从每个起点向前逐个作废, 按 serviceId 从 -1 递增匹配,
+     * 一旦断链就停——这样恰好覆盖"共识模块 + 全部服务"这一整组, 不会误伤更早的快照.
+     * 作废前校验快照对应的任期仍存在, 否则重启将无从重放, 直接抛异常拒绝.
      *
      * @return true if the latest snapshot was found and marked as invalid, so it will not be reloaded.
      */
@@ -875,6 +938,13 @@ public final class RecordingLog implements AutoCloseable
     /**
      * Create a recovery plan for the cluster so that when the steps are replayed the plan will bring the cluster
      * back to the latest stable state.
+     * <p>
+     * 节点启动时的第一件事: 算出"从哪份快照起、再重放哪段日志"才能回到最新状态.
+     * 结果里四个位置的来源要分清——先由快照给出基线（appended 与 committed 都等于快照位置）,
+     * 若还存在可用的日志录制, 再用日志覆盖: appendedLogPosition 取<b>录制的 stopPosition</b>
+     * （本地实际落盘到哪）, committedLogPosition 取<b>条目的 logPosition</b>
+     * （已知被多数派确认到哪）; 后者可能为 NULL（末任期未封口）, 此时沿用快照位置.
+     * 二者之差就是"已持久化但未确认提交"的尾巴, 选举时可能被截断.
      *
      * @param archive               to lookup recording descriptors.
      * @param serviceCount          of services that may have snapshots.
@@ -935,6 +1005,15 @@ public final class RecordingLog implements AutoCloseable
 
     /**
      * Append a log entry for a leadership term. Terms must be appended in ascending order.
+     * <p>
+     * 开新任期时调用, 顺带做三件收尾与补洞的事:
+     * <ul>
+     *     <li>拒绝重复任期——同一 leadershipTermId 只能有一条 TERM 条目;</li>
+     *     <li>给上一任期<b>封口</b>: 把它的 logPosition 补写为本任期的起点位置, 于是
+     *     "上一任期终点 == 本任期起点", 全局日志位置在任期间连续无缝;</li>
+     *     <li>若后一任期的条目已存在（回填历史空洞的场景, 见 {@code ensureCoherent}）,
+     *     则本条的终点直接取后一任期的起点, 一次写入即封口.</li>
+     * </ul>
      *
      * @param recordingId         of the log in the archive.
      * @param leadershipTermId    for the appended term.
@@ -1072,6 +1151,9 @@ public final class RecordingLog implements AutoCloseable
 
     /**
      * Commit the log position reached in a leadership term.
+     * <p>
+     * 给任期"封口": 原地改写该 TERM 条目的 8 字节 logPosition 字段. 值相同则跳过写盘.
+     * 这是本类中除作废位以外唯一的原地修改, 同样不动条目长度与位置, 因此可安全并发于追加.
      *
      * @param leadershipTermId for committing the term position reached.
      * @param logPosition      reached in the leadership term.
@@ -1093,8 +1175,10 @@ public final class RecordingLog implements AutoCloseable
         }
     }
 
+    // 作废单条
     void invalidateEntry(final int index)
     {
+        // Entry 不可变, "改"即换成 invalidate() 的新副本
         final Entry invalidEntry = entriesCache.get(index).invalidate();
         entriesCache.set(index, invalidEntry);
 
@@ -1107,6 +1191,7 @@ public final class RecordingLog implements AutoCloseable
             invalidSnapshots.add(index);
         }
 
+        // 落盘只改类型字段那 4 字节: 不移动也不重写其他字节, 因此是崩溃安全的原地更新
         final int invalidEntryType = ENTRY_TYPE_INVALID_FLAG | invalidEntry.type;
         buffer.putInt(0, invalidEntryType, LITTLE_ENDIAN);
         persistToStorage(invalidEntry.position, ENTRY_TYPE_OFFSET, SIZE_OF_INT);
@@ -1146,6 +1231,10 @@ public final class RecordingLog implements AutoCloseable
     /**
      * Return a collection of the most recent remote snapshots grouped by the archiveEndpoint where the snapshot is
      * stored.
+     * <p>
+     * 供 standby（热备/灾备）节点使用: 按存放快照的 archiveEndpoint 分组, 每组挑出<b>最新且完整</b>的一份.
+     * 完整的判据是该 logPosition 上恰好有 {@code serviceCount + 1} 条（各服务 + 共识模块）;
+     * 不足则丢弃这一位置继续往前找, 避免拿到只传了一半的快照.
      *
      * @param serviceCount to ensure that we have a complete set of snapshots.
      * @return collection of snapshots.
@@ -1290,6 +1379,7 @@ public final class RecordingLog implements AutoCloseable
         }
     }
 
+    // 从 snapshotIndex(共识模块条目)出发, 向前收齐同组的 serviceCount 份服务快照
     static void addSnapshots(
         final ArrayList<Snapshot> snapshots,
         final ArrayList<Entry> entries,
@@ -1307,6 +1397,7 @@ public final class RecordingLog implements AutoCloseable
 
         for (int i = 1; i <= serviceCount; i++)
         {
+            // 组内任一份缺失即抛: 快照必须整组可用, 否则各服务恢复到的位置会不一致
             if ((snapshotIndex - i) < 0)
             {
                 throw new ClusterException("snapshot missing for service at index " + i + " in " + entries);
@@ -1318,6 +1409,7 @@ public final class RecordingLog implements AutoCloseable
                 entry.leadershipTermId == snapshot.leadershipTermId &&
                 entry.logPosition == snapshot.logPosition)
             {
+                // 用 serviceId + 1 作下标, 使结果列表恒为 [共识模块, 服务0, 服务1, ...]
                 snapshots.add(entry.serviceId + 1, new Snapshot(
                     entry.recordingId,
                     entry.leadershipTermId,
@@ -1359,6 +1451,7 @@ public final class RecordingLog implements AutoCloseable
         return entry.isValid && (ENTRY_TYPE_SNAPSHOT == entry.type || ENTRY_TYPE_STANDBY_SNAPSHOT == entry.type);
     }
 
+    // 补齐 recording log 使其与给定的任期/位置一致 —— 节点加入或追赶后的"对账"入口
     void ensureCoherent(
         final long recordingId,
         final long initialLogLeadershipTermId,
@@ -1374,6 +1467,9 @@ public final class RecordingLog implements AutoCloseable
 
         if (null == lastTerm)
         {
+            // 本地全空: 把中间任期逐个补成空条目. 补"空洞任期"是因为条目要求任期连续 ——
+            // 落后期间集群可能已换过多次 leader, 那些任期本地没有任何日志但目录里必须留位,
+            // 否则后续按任期查找会断链
             for (long termId = max(0, initialLogLeadershipTermId); termId < leadershipTermId; termId++)
             {
                 appendTerm(recordingId, termId, initialTermBaseLogPosition, timestamp);
@@ -1385,8 +1481,10 @@ public final class RecordingLog implements AutoCloseable
                 commitLogPosition(leadershipTermId, logPosition);
             }
         }
+        // 本地落后
         else if (lastTerm.leadershipTermId < leadershipTermId)
         {
+            // 最后一个任期还没封口, 先给它补上终点
             if (NULL_VALUE == lastTerm.logPosition)
             {
                 if (NULL_VALUE == termBaseLogPosition)
@@ -1404,6 +1502,7 @@ public final class RecordingLog implements AutoCloseable
                 }
             }
 
+            // 同上: 补中间的空洞任期以保持任期连续
             for (long termId = lastTerm.leadershipTermId + 1; termId < leadershipTermId; termId++)
             {
                 appendTerm(recordingId, termId, lastTerm.logPosition, timestamp);
@@ -1417,6 +1516,7 @@ public final class RecordingLog implements AutoCloseable
         }
         else
         {
+            // 本地已到位, 仅更新 logPosition
             if (NULL_VALUE != logPosition)
             {
                 commitLogPosition(leadershipTermId, logPosition);
@@ -1694,6 +1794,7 @@ public final class RecordingLog implements AutoCloseable
     {
         if (entries.isEmpty())
         {
+            // 特例: 条目全空但给了从 leader 复制来的录制, 直接以它建 Log
             if (Aeron.NULL_VALUE != replicatedRecordingId)
             {
                 final RecordingExtent recordingExtent = new RecordingExtent();
@@ -1721,6 +1822,8 @@ public final class RecordingLog implements AutoCloseable
         int logIndex = -1;
         int snapshotIndex = -1;
 
+        // 倒扫一遍同时找两样: 最近一份有效的共识模块快照, 与最近一条带 recordingId 的有效任期.
+        // 两者都到手即可提前退出
         for (int i = entries.size() - 1; i >= 0; i--)
         {
             final Entry entry = entries.get(i);
@@ -1746,6 +1849,7 @@ public final class RecordingLog implements AutoCloseable
 
         if (-1 != logIndex)
         {
+            // 去 Archive 查该 recording 的实际范围: 起止位置、term 长度、mtu、sessionId —— replay 要这些
             final Entry entry = entries.get(logIndex);
             final RecordingExtent recordingExtent = new RecordingExtent();
             if (archive.listRecording(entry.recordingId, recordingExtent) == 0)
@@ -1753,6 +1857,7 @@ public final class RecordingLog implements AutoCloseable
                 throw new ClusterException("unknown recording id: " + entry.recordingId);
             }
 
+            // 重放起点: 有快照就从快照位置起(只有"快照之后的那截日志"需要重放), 否则从录制起点
             final long startPosition = -1 == snapshotIndex ?
                 recordingExtent.startPosition : snapshots.get(0).logPosition;
 

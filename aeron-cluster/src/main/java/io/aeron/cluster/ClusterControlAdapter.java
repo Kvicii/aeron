@@ -26,6 +26,15 @@ import org.agrona.DirectBuffer;
 import java.util.ArrayList;
 import java.util.List;
 
+/**
+ * Decoder for cluster member query responses used by operator tooling.
+ * <p>
+ * 运维工具侧接收节点<b>成员查询响应</b>的解码器。工具通过控制通道发 ClusterMembersQuery,
+ * 节点回 ClusterMembersResponse(基础)或 ClusterMembersExtendedResponse(带 memberId/时间),
+ * 本类解出后填进 {@link ClusterMembership} 交给 {@code list-members}/toggle 命令。
+ * <p>
+ * 是 {@code ClusterTool} 与运行中节点对话的读回通道,与下发指令用的 toggle 计数器是两条独立机制。
+ */
 final class ClusterControlAdapter implements AutoCloseable
 {
     interface Listener

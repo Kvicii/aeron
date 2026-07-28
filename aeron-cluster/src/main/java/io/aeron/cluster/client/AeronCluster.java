@@ -89,6 +89,21 @@ import static org.agrona.SystemUtil.getProperty;
  * for reliability. If the clustered service responds then response messages and events are sent via the egress stream.
  * <p>
  * <b>Note:</b> Instances of this class are not threadsafe.
+ * <p>
+ * 集群的<b>客户端</b>. 两条流一进一出: ingress 发往 leader（必须是 leader, follower 只会回
+ * REDIRECT）, egress 收响应与事件. 客户端不参与共识, 也无需知道成员拓扑之外的任何细节.
+ * <p>
+ * <b>换主是客户端必须处理的常态</b>, 也是本类大部分复杂度的来源. 连接时客户端会挨个尝试
+ * 配置的 ingress 端点直到找到 leader; 运行中 leader 变更时集群会推来一条 NewLeader 事件,
+ * 客户端据此重连新 leader 并沿用<b>同一个 clusterSessionId</b>——会话是复制状态,
+ * 新 leader 认得它, 因此业务无需重新建立上下文. 这个过程由内部状态机
+ * （CONNECTED / AWAIT_NEW_LEADER / ...）驱动, 在 {@link #pollEgress()} 里推进.
+ * <p>
+ * 所以 {@code pollEgress} 必须<b>持续调用</b>: 它不只是收响应, 更是感知换主与断连的唯一途径.
+ * 长时间不 poll, 客户端不会知道 leader 已经换了, 消息将一直发向一个不再是 leader 的节点.
+ * <p>
+ * 连接是阻塞的; 若不想阻塞, 用 {@link AsyncConnect}（{@code connect} 的分步版本,
+ * 每次调用推进一小步）.
  */
 @Versioned
 public final class AeronCluster implements AutoCloseable
@@ -448,10 +463,15 @@ public final class AeronCluster implements AutoCloseable
      * @param length in bytes of the encoded message.
      * @return the same as {@link Publication#offer(DirectBuffer, int, int)}.
      */
+    // 发送业务消息
     public long offer(final DirectBuffer buffer, final int offset, final int length)
     {
+        // headerBuffer 是构造期就填好会话头的固定缓冲区, 直接走双缓冲区 offer,
+        // 免去把业务消息拷进拼接缓冲的开销 —— 客户端热路径的关键优化
         final long result = publication.offer(headerBuffer, 0, SESSION_HEADER_LENGTH, buffer, offset, length, null);
 
+        // 返回值语义同 Publication.offer(负值为背压/未连接), 重试策略由调用方定;
+        // 这里顺带据此感知与 leader 的连接是否已断
         trackIngressPublicationResult(result);
 
         return result;
@@ -596,16 +616,20 @@ public final class AeronCluster implements AutoCloseable
      * typically the number of fragments processed.
      * @see #controlledPollEgress()
      */
+    // 收 egress 并推进客户端状态机.
+    // 即使业务上不关心响应也必须周期性调用, 否则感知不到 leader 变更
     public int pollEgress()
     {
         int workCount = subscription.poll(fragmentAssembler, FRAGMENT_LIMIT);
 
+        // 检测与 leader 断连
         if (egressImage.isClosed() && (State.CONNECTED == state || State.AWAIT_NEW_LEADER_CONNECTION == state))
         {
             onDisconnected();
             workCount++;
         }
 
+        // 推进换主重连流程
         workCount += pollStateChanges();
 
         return workCount;
@@ -1167,6 +1191,13 @@ public final class AeronCluster implements AutoCloseable
         stateDeadline = newStateDeadline;
     }
 
+    /**
+     * 客户端连接状态机, 由 pollEgress/controlledPollEgress 每轮推进.
+     * 换主时的典型路径: CONNECTED --&gt; (断连) AWAIT_NEW_LEADER --&gt; (收到 NewLeader 事件, 重连 ingress
+     * 到新 leader) AWAIT_NEW_LEADER_CONNECTION --&gt; (ingress 连上) CONNECTED. 在 CONNECTED 直接收到 NewLeader 迳入后者.
+     * 中间两态各有 deadline, 超时则判定集群不可用而放弃.
+     * egress 与 ingress 分两步确认, 是因为两条流独立建连, 缺一不可用.
+     */
     private enum State
     {
         /**
@@ -2111,6 +2142,13 @@ public final class AeronCluster implements AutoCloseable
      * Allows for the async establishment of a cluster session. {@link #poll()} should be called repeatedly until
      * it returns a non-null value with the new {@link AeronCluster} client. On error {@link #close()} should be called
      * to clean up allocated resources.
+     * <p>
+     * 建连的<b>非阻塞版本</b>: 把 {@code connect()} 里那串"建流 --&gt; 等连通 --&gt; 发连接请求
+     * --&gt; 等应答"的阻塞等待拆成状态机, 每次 {@link #poll()} 推进一步, 未完成返回 null.
+     * 适合单线程事件循环——不能为了等一个集群连接把整个循环卡住.
+     * <p>
+     * 建连期间可能收到 REDIRECT（连到了 follower）, 此时状态机会退回去改连应答里指明的 leader,
+     * 因此这个过程可能重复若干轮才成功.
      */
     public static final class AsyncConnect implements AutoCloseable
     {

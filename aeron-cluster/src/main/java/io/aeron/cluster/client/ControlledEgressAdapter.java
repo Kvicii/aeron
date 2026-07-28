@@ -28,6 +28,12 @@ import io.aeron.logbuffer.Header;
 
 /**
  * Adapter for dispatching egress messages from a cluster to a {@link ControlledEgressListener}.
+ * <p>
+ * {@link EgressAdapter} 的<b>带背压</b>版本: 监听器返回
+ * {@link ControlledFragmentHandler.Action#ABORT} 即可把消息留在流里下轮重投.
+ * <p>
+ * 适用于下游处理能力有限、宁可让消息暂存在 Aeron 流里也不愿在应用内堆积的场景——
+ * 流本身就是有界缓冲, 顶到头会反压到集群的 egress publication, 无需自建队列与丢弃策略.
  */
 public final class ControlledEgressAdapter implements ControlledFragmentHandler
 {

@@ -23,6 +23,13 @@ import io.aeron.logbuffer.ControlledFragmentHandler;
  * Interface for consuming extension messages coming from the cluster that also
  * include administrative events in a controlled
  * fashion like {@link ControlledFragmentHandler}.
+ * <p>
+ * {@link EgressListenerExtension} 的受控版本, 供走 {@code controlledPoll} 的客户端使用
+ * ({@link ControlledEgressAdapter} 与 {@link AeronCluster} 的受控分发路径).
+ * 返回值直接当作这一帧的 {@link ControlledFragmentHandler.Action} 上抛, 所以扩展消息也能
+ * {@code ABORT} 重投 —— 这是它比非受控版多出来的能力.
+ * <p>
+ * 同样地, 未注册时遇到陌生 schemaId 会抛 {@link ClusterException}; buffer 只在回调期间有效.
  */
 @FunctionalInterface
 public interface ControlledEgressListenerExtension

@@ -24,6 +24,19 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+/**
+ * 在 {@link MultipleRecordingReplication} 之上包一层<b>快照语义</b>: 把一组
+ * {@link RecordingLog.Snapshot} 从源集群的 Archive 拉到本地. 由 {@code ClusterBackupAgent} 使用,
+ * 是备份节点建立初始状态的手段.
+ * <p>
+ * 本类自己不做复制, 全部委托给内部的 MultipleRecordingReplication; 它增加的是<b>元数据的换算</b>:
+ * 复制只搬录制内容, 而 Snapshot 条目里除 recordingId 外还有 leadershipTermId、logPosition、
+ * serviceId 等——这些必须原样保留, 只把 recordingId 换成本地新分配的那个
+ * （见 {@link #retrievedSnapshot}）. 否则本地 recording log 里的条目会指向源集群的 id, 恢复时必然错位.
+ * <p>
+ * 一次快照是<b>一组</b>录制（共识模块 + 每个服务各一份, 见 {@link RecordingLog} 类注释）,
+ * 因此这里天然是多份复制, 也就用得上 MultipleRecordingReplication 的串行队列.
+ */
 class SnapshotReplication implements AutoCloseable
 {
     private final ArrayList<RecordingLog.Snapshot> snapshotsPending = new ArrayList<>();

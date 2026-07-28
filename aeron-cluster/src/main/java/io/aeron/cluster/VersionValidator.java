@@ -22,6 +22,17 @@ package io.aeron.cluster;
  * <p>
  * The default implementation is {@link AppVersionValidator#SEMANTIC_VERSIONING_VALIDATOR} which uses
  * {@link org.agrona.SemanticVersion} major version for checking compatibility.
+ * <p>
+ * <b>业务版本</b>的兼容性策略（与 Aeron 自身的协议版本无关）. 在两处被校验:
+ * 收到新任期宣告时（对方节点的 appVersion）与加载快照时（写快照那一方的 appVersion）.
+ * <p>
+ * 存在的理由: 集群的一致性建立在"所有节点对同一份日志的解释相同"之上,
+ * 而业务代码升级可能改变这个解释. 若新旧版本混跑于同一集群, 各节点算出的状态会悄悄分叉——
+ * 这类错误没有任何即时症状, 往往到打快照或换主时才暴露, 届时已难以追溯.
+ * 因此宁可在启动或换届时<b>直接拒绝</b>, 让滚动升级的不兼容变更立刻可见.
+ * <p>
+ * 默认策略按语义化版本的 major 位判断, 即认为 minor/patch 升级不改变日志解释.
+ * 若业务的兼容规则不同（例如 minor 也会改状态机），应自行实现本接口替换掉默认策略.
  */
 @FunctionalInterface
 public interface VersionValidator

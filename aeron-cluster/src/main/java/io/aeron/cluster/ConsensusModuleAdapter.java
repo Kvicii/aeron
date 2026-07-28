@@ -24,6 +24,17 @@ import io.aeron.logbuffer.ControlledFragmentHandler;
 import io.aeron.logbuffer.Header;
 import org.agrona.DirectBuffer;
 
+/**
+ * 共识模块侧接收<b>服务容器</b>请求的解码分发器, 与服务侧的
+ * {@link io.aeron.cluster.service.ConsensusModuleProxy} 配对.
+ * 加上反方向的 {@code ServiceProxy} / {@code ServiceAdapter}, 四个类构成两者间的双向控制通路.
+ * <p>
+ * 收的都是服务无权自行完成、必须经共识的请求: 设定/取消定时器、关闭会话、
+ * 服务确认(ServiceAck)、成员查询, 以及服务主动投递的消息.
+ * <p>
+ * 用 Controlled 语义: 这些请求多半要落进日志, 日志背压时返回 {@code ABORT}
+ * 把请求留在流里下轮重投, 背压便原样传导回服务容器, 无需在共识模块里缓冲.
+ */
 final class ConsensusModuleAdapter implements AutoCloseable
 {
     private static final int FRAGMENT_LIMIT = 25;

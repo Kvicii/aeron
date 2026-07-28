@@ -28,6 +28,19 @@ import org.agrona.ErrorHandler;
 
 import java.util.Arrays;
 
+/**
+ * 服务容器侧 {@link ClientSession} 的实现, 是使用方在业务回调里拿到的那个 session 对象.
+ * <p>
+ * 三个 offer/tryClaim 方法都<b>转交给 {@link ClusteredServiceAgent}</b> 而非自己发,
+ * 原因是发送前必须判角色: 只有 leader 真发, follower 返回 {@link ClientSession#MOCKED_OFFER}
+ * 假装成功. 这个判断只有容器知道, 会话对象本身不该也无法承担.
+ * <p>
+ * {@code responsePublication} 在 follower 上可以为 null（压根没建连）, 因此上述转交
+ * 同时也让空引用的处理集中在一处.
+ * <p>
+ * {@code close()} 同样不自己关: 会话关闭是<b>复制状态的变更</b>, 必须经共识模块写进日志,
+ * 故委托给容器转发请求, 待日志提交后各节点才一起真正关闭.
+ */
 final class ContainerClientSession implements ClientSession
 {
     private final long id;
@@ -87,6 +100,7 @@ final class ContainerClientSession implements ClientSession
         return isClosing;
     }
 
+    // 服务回包入口: 委托给 agent, 走本会话的 responsePublication(到该客户端的 egress 流)
     public long offer(final DirectBuffer buffer, final int offset, final int length)
     {
         return clusteredServiceAgent.offer(id, responsePublication, buffer, offset, length);

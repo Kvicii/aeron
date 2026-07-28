@@ -21,6 +21,12 @@ import static io.aeron.Aeron.NULL_VALUE;
 
 /**
  * Detail for the cluster membership from the perspective of a given member.
+ * <p>
+ * {@code list-members} 命令的<b>结果承接对象</b>,也是 toggle 类命令查 leader 时的输出。
+ * 由 {@code ClusterToolOperator.queryClusterMembers} 通过控制通道向节点发查询、填充。
+ * <p>
+ * "from the perspective of a given member"是关键:{@code leaderMemberId} 是<b>被查节点</b>眼中的
+ * leader,不同节点的视角可能短暂不一致(选举期间)。排障判断"谁是 leader"时应查多个节点交叉印证。
  */
 public class ClusterMembership
 {

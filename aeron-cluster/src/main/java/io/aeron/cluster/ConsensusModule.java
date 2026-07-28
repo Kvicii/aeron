@@ -121,6 +121,17 @@ import static org.agrona.SystemUtil.loadPropertiesFiles;
 /**
  * Component which resides on each node and is responsible for coordinating consensus within a cluster in concert
  * with the lifecycle of clustered services.
+ * <p>
+ * 共识模块的<b>门面与配置入口</b>: 真正干活的是 {@link ConsensusModuleAgent}, 本类负责
+ * 组装配置（{@link Context}）、分配各类计数器、启动承载 Agent 的线程, 并提供 {@code launch}/{@code close}.
+ * <p>
+ * 内嵌的 {@link Configuration} 是<b>集群所有可调参数的清单</b>——通道、流 id、各类超时、
+ * 目录、快照与服务数等. 读源码时想知道"某个行为受什么控制", 通常在这里能找到对应的
+ * 系统属性名与默认值.
+ * <p>
+ * 需要与其他两个 Context 区分: 本类的 Context 配置<b>共识模块</b>,
+ * {@link io.aeron.cluster.service.ClusteredServiceContainer.Context} 配置<b>服务容器</b>,
+ * 二者都指向同一个集群目录与 mark file, 部分参数（如集群 id、服务数、时钟）必须一致.
  */
 @Versioned
 public final class ConsensusModule implements AutoCloseable
@@ -138,6 +149,13 @@ public final class ConsensusModule implements AutoCloseable
     /**
      * Possible states for the {@link ConsensusModule}.
      * These will be reflected in the {@link Context#moduleStateCounter()} counter.
+     * <p>
+     * 模块级状态, 与选举状态（{@link ElectionState}）和节点角色（{@link io.aeron.cluster.service.Cluster.Role}）
+     * 是<b>三个正交的维度</b>: 一个节点可以同时是 "ACTIVE + LEADER + 选举已关闭".
+     * <p>
+     * 常态是 ACTIVE; 其余多由运维动作触发: SUSPENDED 暂停接收 ingress 与定时器（日志复制照常）,
+     * SNAPSHOT 正在打快照, QUITTING/TERMINATING/CLOSED 是停机流程的三个阶段.
+     * 状态码实时写入 module-state 计数器, 外部工具可直接观测.
      */
     public enum State
     {

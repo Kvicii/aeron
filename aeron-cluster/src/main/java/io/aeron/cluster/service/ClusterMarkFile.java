@@ -47,6 +47,20 @@ import static io.aeron.Aeron.NULL_VALUE;
 /**
  * Used to indicate if a cluster component is running and what configuration it is using. Errors encountered by
  * the service are recorded within this file by a {@link org.agrona.concurrent.errors.DistinctErrorLog}.
+ * <p>
+ * 集群组件的<b>存活标记与自述文件</b>（{@code cluster-mark.dat}）, mmap 到磁盘, 承担三件事:
+ * <ul>
+ *     <li><b>判活</b>: 组件周期性刷新活动时间戳（共识模块在慢路径里做, 见 {@code slowTickWork}）,
+ *     外部据此判断进程是否还活着——比查进程表更准确, 因为进程在但卡死时时间戳同样会停;</li>
+ *     <li><b>互斥与自述</b>: 记录本组件的配置（各通道、流 id、目录）,
+ *     既防止两个实例误用同一集群目录, 也让运维工具无需配置即可发现如何连上这个集群;</li>
+ *     <li><b>错误日志</b>: 尾部一大段是 {@code DistinctErrorLog} 缓冲区,
+ *     错误按"去重 + 计数 + 首末时间"的形式记录, 高频重复的错误不会撑爆缓冲.</li>
+ * </ul>
+ * <p>
+ * 共识模块与每个服务容器各有一份（服务的以 {@link #SERVICE_FILENAME_PREFIX} 加序号命名）.
+ * {@link #VERSION_FAILED} 是一个特殊标记: 组件启动失败时写入,
+ * 使外部能区分"从没起来过"与"起来了但已停止".
  */
 public final class ClusterMarkFile implements AutoCloseable
 {

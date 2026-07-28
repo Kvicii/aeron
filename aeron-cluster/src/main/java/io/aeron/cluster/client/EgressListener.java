@@ -23,6 +23,13 @@ import org.agrona.DirectBuffer;
 
 /**
  * Interface for consuming messages coming from the cluster that also include administrative events.
+ * <p>
+ * 客户端接收集群回包的回调接口. 只有 {@code onMessage} 是必须实现的（故为函数式接口）,
+ * 其余事件回调都有默认实现.
+ * <p>
+ * 但生产代码应当认真实现 {@code onSessionEvent} 与 {@code onNewLeader}:
+ * 前者携带会话级错误与关闭原因, 后者是<b>换主通知</b>——客户端据此把请求改投新 leader.
+ * 忽略它们, 故障切换时会表现为"消息发出去了却永远没有响应".
  */
 @FunctionalInterface
 public interface EgressListener

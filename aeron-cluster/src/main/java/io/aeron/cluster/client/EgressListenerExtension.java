@@ -19,6 +19,17 @@ import org.agrona.DirectBuffer;
 
 /**
  * Interface for consuming messages coming from the cluster for an unknown schema.
+ * <p>
+ * egress 的扩展逃生舱: 回包的 SBE {@code schemaId} 不是 Aeron Cluster 自己那套时, 消息落到这里.
+ * 用途是让集群在<b>同一条 egress 流</b>上夹带应用自定义 schema 的消息, 客户端不必另开一条流,
+ * 也就不需要为它单独做定序与背压.
+ * <p>
+ * 不注册的后果是抛 {@link ClusterException} 而不是静默丢弃({@link EgressAdapter} 与
+ * {@link AeronCluster} 的分发入口都这么做): schema 不匹配通常意味着客户端与集群版本错配,
+ * 尽早炸掉比悄悄丢消息安全.
+ * <p>
+ * 传进来的 offset/length 已跳过 SBE 消息头(头里四个字段单独作参数给出), 直接指向消息体.
+ * buffer 是可复用的接收缓冲, 出了本方法就可能被后续帧覆盖, 要留内容必须自己拷走.
  */
 @FunctionalInterface
 public interface EgressListenerExtension

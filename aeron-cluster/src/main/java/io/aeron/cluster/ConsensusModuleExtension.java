@@ -30,6 +30,24 @@ import org.agrona.concurrent.AgentTerminationException;
 /**
  * Extension for handling messages from external schemas unknown to core Aeron Cluster code
  * thus providing an extension to the core ingress consensus module behaviour.
+ * <p>
+ * 共识模块的<b>扩展 SPI</b>: 让使用方把自定义逻辑挂进共识模块内部, 与
+ * {@link io.aeron.cluster.service.ClusteredService}（在服务容器里跑业务状态机）是两个不同层次——
+ * 这里挂的东西<b>与共识模块同线程</b>, 能看到选举、任期与日志 Publication 这些内部状态,
+ * 也因此必须遵守同样的纪律: 不阻塞、不长耗时、不破坏确定性.
+ * <p>
+ * 挂载点分四类:
+ * <ul>
+ *     <li><b>自定义消息</b>: 按 {@link #supportedSchemaId()} 把共识通道与 ingress 上
+ *     核心不认识的 schema 路由过来（见 {@code ConsensusAdapter} / {@code IngressAdapter} 的分发）;</li>
+ *     <li><b>duty cycle</b>: {@link #doWork(long)} 每轮跑, slowTickWork 与 consensusWork
+ *     分别对应共识模块自己的慢路径与"非选举期"路径;</li>
+ *     <li><b>生命周期</b>: onStart 加载自己的快照状态、onTakeSnapshot 写回、
+ *     onElectionComplete/onNewLeadershipTerm 感知换届;</li>
+ *     <li><b>会话事件</b>: 会话开关的通知.</li>
+ * </ul>
+ * 标注 {@code @InternalApi}: 属于内部接口, 上游可能在小版本间调整签名
+ * （本 fork 就为 hpm-framework 保留了上游 1.52.0 移除的 {@code supportedSchemaId}, 见其方法注释）.
  */
 @InternalApi
 public interface ConsensusModuleExtension extends AutoCloseable

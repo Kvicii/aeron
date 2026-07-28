@@ -26,6 +26,25 @@ import org.agrona.ExpandableArrayBuffer;
 
 import java.util.List;
 
+/**
+ * 共识通道的<b>出站</b>编码发送器, 与入站的 {@link ConsensusAdapter} 严格对称:
+ * 这里有多少个 send 方法, 那边就有多少个 case 分支.
+ * <p>
+ * 每个方法都是同一套模板, 读一个就读懂了全部:
+ * <ol>
+ *     <li>{@code publication} 为 null 直接返回——对端可能尚未建连, 共识消息本就周期性重发, 丢一次无妨;</li>
+ *     <li>{@code tryClaim(length, bufferClaim)} 在发送缓冲区里<b>直接占一段</b>, 编码器就地写入后
+ *     {@code commit()} 发布. 全程<b>零拷贝零分配</b>: 不先编码到中间缓冲再拷进去, 也不新建 encoder;</li>
+ *     <li>失败最多重试 {@link #SEND_ATTEMPTS} 次, 仍不成则放弃（周期性动作下轮自会再发）.
+ *     返回 boolean 的方法把成败交给调用方, 用于"发出去了才推进状态"的场合,
+ *     如 {@link Election} 里的 requestVote 与 appendPosition.</li>
+ * </ol>
+ * 变长消息（带 channel、credentials 的 BackupQuery 等）无法预知长度, 改用
+ * {@code buffer} 先编码再 {@code offer}, 走 sendPublication/sendSession 两个辅助方法.
+ * <p>
+ * {@link #checkResult} 只对<b>不可恢复</b>的返回值抛异常（通道已关闭、位置到顶）;
+ * BACK_PRESSURED、NOT_CONNECTED 等属于暂时性失败, 交给重试与下一轮周期.
+ */
 final class ConsensusPublisher
 {
     private static final int SEND_ATTEMPTS = 3;
@@ -191,6 +210,8 @@ final class ConsensusPublisher
             return;
         }
 
+        // logSessionId 是 follower 认领 live 日志流的唯一凭据, 缺了对方就无法接流,
+        // 这属于调用时序错误(在 LEADER_INIT 之前发了宣告), 直接抛而不是静默发出去.
         if (CommonContext.NULL_SESSION_ID == logSessionId)
         {
             throw new ClusterException("logSessionId was null, should always have a value");
@@ -617,6 +638,8 @@ final class ConsensusPublisher
         return sendPublication(publication, buffer, encodedLength);
     }
 
+    // 只有下面两种**不可恢复**的情形才抛;
+    // BACK_PRESSURED / NOT_CONNECTED / ADMIN_ACTION 都是暂时性的, 留给重试与下个周期
     private static void checkResult(final long position, final Publication publication)
     {
         if (Publication.CLOSED == position)

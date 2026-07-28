@@ -42,18 +42,47 @@ import org.agrona.concurrent.errors.DistinctErrorLog;
 
 import static io.aeron.Aeron.NULL_VALUE;
 
+/**
+ * 集群侧的<b>客户端会话</b>对象, 由 leader 为每个接入的客户端创建, 生命周期贯穿"连接-认证-服务-关闭".
+ * <p>
+ * 会话是集群<b>共识状态的一部分</b>而非单纯的连接对象: 会话的打开与关闭都要作为日志条目
+ * 追加并被多数派提交（见 {@link #appendSessionToLogAndSendOpen}）, 也会随快照一起持久化
+ * （{@link #loadSnapshotState}）. 这样换主之后新 leader 能凭日志重建出同一批会话,
+ * 客户端只需重连而无需重新建立业务状态.
+ * <p>
+ * 每个会话持有一条回给客户端的 egress {@code responsePublication}（单播, 与 ingress 方向相反）,
+ * 以及一个共享内存计数器用于外部观测.
+ * <p>
+ * 位置字段 {@code openedLogPosition} / {@code closedLogPosition} 记录会话开关在日志中的位置,
+ * 用于判断某次开关是否已被提交——未提交的会话在换主时可能需要回滚.
+ */
 final class ClusterSession implements ClusterClientSession
 {
     static final byte[] NULL_PRINCIPAL = ArrayUtil.EMPTY_BYTE_ARRAY;
     static final int MAX_ENCODED_PRINCIPAL_LENGTH = 4 * 1024;
     static final int MAX_ENCODED_MEMBERSHIP_QUERY_LENGTH = 4 * 1024;
 
+    /**
+     * 会话状态机. 正常路径:
+     * INIT --&gt; CONNECTING（回程 publication 建立中）--&gt; CONNECTED（回程已连通, 触发认证）
+     * --&gt; AUTHENTICATED --&gt; OPEN（会话打开已写入日志）--&gt; CLOSING --&gt; CLOSED.
+     * <p>
+     * 分支: 认证器要求质询则 CONNECTED --&gt; CHALLENGED, 客户端答复后回到 AUTHENTICATED;
+     * 认证失败或未授权则 REJECTED（先把拒绝原因发回客户端再关闭）;
+     * 回程 publication 建不起来则 INVALID（直接丢弃, 无从告知对方）.
+     * 驱动这些转移的是 {@link SessionManager} 的 processPendingSessions.
+     */
     @SuppressWarnings("JavadocVariable")
     enum State
     {
         INIT, CONNECTING, CONNECTED, CHALLENGED, AUTHENTICATED, REJECTED, OPEN, CLOSING, INVALID, CLOSED
     }
 
+    /**
+     * 会话用途. 认证与连接机制被复用给四类请求方: CLIENT 是常规业务客户端（唯一会进入 OPEN 的一类）;
+     * 其余三类是外围节点的一次性请求——BACKUP 拉备份元数据、HEARTBEAT 探活、
+     * STANDBY_SNAPSHOT 上报备节点快照, 认证通过后应答即关, 不写入日志也不占用会话表.
+     */
     @SuppressWarnings("JavadocVariable")
     enum Action
     {
@@ -65,11 +94,15 @@ final class ClusterSession implements ClusterClientSession
     private final int responseStreamId;
     private final String responseChannel;
     private final String sessionInfo;
+    // 换主后需要给客户端补发一次 NewLeader 事件, 让它把请求改投新 leader.
     private boolean hasNewLeaderEventPending = false;
     private boolean hasOpenEventPending = true;
     private long correlationId;
+    // 会话打开/关闭事件在日志中的位置, 用于判定该事件是否已被多数派提交.
     private long openedLogPosition = AeronArchive.NULL_POSITION;
     private long closedLogPosition = AeronArchive.NULL_POSITION;
+    // transient: 不进快照. 活跃时间与 ingress Image 关联都是本机连接的瞬时属性,
+    // 换主后由新 leader 按自己的时钟与连接重新赋值, 带过去反而是错的.
     private transient long timeOfLastActivityNs;
     private transient long ingressImageCorrelationId = NULL_VALUE;
     private long responsePublicationId = NULL_VALUE;
@@ -140,6 +173,7 @@ final class ClusterSession implements ClusterClientSession
         timeOfLastActivityNs = timeNs;
     }
 
+    // 从快照恢复会话
     void loadSnapshotState(
         final long correlationId,
         final long openedLogPosition,
@@ -151,6 +185,8 @@ final class ClusterSession implements ClusterClientSession
         this.correlationId = correlationId;
         this.closeReason = closeReason;
 
+        // 直接落到终态, **跳过连接与认证**: 快照里的会话当初都已认证通过, 无需也无法再走一遍.
+        // 回程 publication 则要等客户端重连时另行建立
         if (CloseReason.NULL_VAL != closeReason)
         {
             state(State.CLOSING, closeReason.name());
@@ -191,6 +227,9 @@ final class ClusterSession implements ClusterClientSession
         closeReason = CloseReason.NULL_VAL;
     }
 
+    // 异步建回程通道: 只登记注册 id 立即返回, 不阻塞共识线程等驱动完成,
+    // 后续在 isResponsePublicationConnected 里轮询领取结果.
+    // 下面的 connect() 是同步版本, 用于恢复等非热路径场景
     void asyncConnect(final Aeron aeron, final MutableDirectBuffer tempBuffer, final int clusterId)
     {
         counterRegistrationId = addSessionCounter(aeron, tempBuffer, clusterId);
@@ -349,6 +388,7 @@ final class ClusterSession implements ClusterClientSession
         state(State.OPEN, "openedLogPosition=" + openedLogPosition);
     }
 
+    // 会话正式生效的一步
     boolean appendSessionToLogAndSendOpen(
         final LogPublisher logPublisher,
         final EgressPublisher egressPublisher,
@@ -357,8 +397,11 @@ final class ClusterSession implements ClusterClientSession
         final long nowNs,
         final long clusterTimestamp)
     {
+        // 事前查窗口, 避免"日志写成功但回不了客户端"的尴尬局面
         if (responsePublication.availableWindow() > 0)
         {
+            // 先写日志(从而复制到所有节点), 成功后才转 OPEN 并回 OK. 顺序不可颠倒 ——
+            // 先告知客户端再写日志的话, leader 若此刻崩溃, 客户端以为会话已建立而集群查无此会话
             final long resultingPosition = logPublisher.appendSessionOpen(this, leadershipTermId, clusterTimestamp);
             if (resultingPosition > 0)
             {

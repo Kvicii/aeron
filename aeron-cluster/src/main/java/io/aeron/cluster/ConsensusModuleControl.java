@@ -25,6 +25,16 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Control interface for performing operations on the consensus module from a {@link ConsensusModuleExtension}.
+ * <p>
+ * 扩展<b>反向调用</b>共识模块的接口, 与 {@link ConsensusModuleExtension}（共识模块回调扩展）
+ * 方向相反, 二者构成扩展与内核的完整契约. 实现类是 {@code ConsensusModuleAgent} 本身,
+ * 这一点与服务侧的 {@link io.aeron.cluster.service.Cluster} 完全同构.
+ * <p>
+ * 提供的能力集中在扩展无法自行获得、又必须与内核一致的东西: 集群时间（不能读本机时钟）、
+ * 成员身份、会话查询与关闭、Archive 与配置的引用, 以及扩展在长耗时操作里该用的 idleStrategy.
+ * <p>
+ * 取时间务必用这里的 {@link #time()} 而非 {@code System} 时钟, 理由与业务服务相同:
+ * 那是 leader 赋予并随日志复制的集群时间.
  */
 public interface ConsensusModuleControl
 {

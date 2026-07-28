@@ -120,6 +120,23 @@ abstract class ClusteredServiceAgentRhsPadding extends ClusteredServiceAgentHotF
     byte p112, p113, p114, p115, p116, p117, p118, p119, p120, p121, p122, p123, p124, p125, p126, p127;
 }
 
+/**
+ * <b>服务容器的运行体</b>: 承载使用方的 {@link ClusteredService}, 把已提交的日志喂给它,
+ * 并把它对集群的请求转交共识模块. 与 {@code ConsensusModuleAgent} 一样是单线程 Agent.
+ * <p>
+ * 它同时实现 {@link Cluster} 接口——也就是说, 使用方在业务代码里拿到的那个 {@code cluster} 对象
+ * 就是本类实例. 于是"框架喂数据给服务"和"服务反过来请求框架"两个方向都收敛在这一个类里.
+ * <p>
+ * 每轮 duty cycle 做三件事: 按毫秒节拍轮询控制通道（{@code pollServiceAdapter}, 接收共识模块
+ * 的 joinLog/快照/关停等指令）; 消费日志到 <b>commitPosition 为止</b>——这个上限来自共识模块写入的
+ * 共享内存计数器, 服务永远只看到已提交的数据, 这是它无需理解共识就能保持一致的原因;
+ * 最后给服务一次后台工作的机会.
+ * <p>
+ * 注意本类继承了一串 padding 类（{@code *HotFields} 与前后的 padding）:
+ * 热字段被前后各 64 字节填充包围以独占缓存行, 避免与相邻对象发生伪共享.
+ * {@code activeLifecycleCallback} 记录当前正处于哪个生命周期回调中,
+ * 用于在服务违规调用（如在 onStart 里发消息）时给出明确报错而非诡异行为.
+ */
 final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implements Agent, Cluster, IdleStrategy
 {
     private static final long ONE_MILLISECOND_NS = TimeUnit.MILLISECONDS.toNanos(1);
@@ -244,6 +261,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         ctx.close();
     }
 
+    // 服务容器主循环
     public int doWork()
     {
         int workCount = 0;
@@ -253,6 +271,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
 
         try
         {
+            // 控制通道只按毫秒节拍轮询: joinLog/快照这类指令低频, 每轮都查纯属浪费
             if (checkForClockTick(nowNs))
             {
                 workCount += pollServiceAdapter();
@@ -260,6 +279,8 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
 
             if (null != logAdapter.image())
             {
+                // 核心一行: 消费上限直接读共识模块写的**共享内存计数器**, 一次 volatile 读,
+                // 无锁无消息传递. 服务因此天然只看到已提交的日志, 不必知道选举与复制的存在
                 final int polled = logAdapter.poll(commitPosition.get());
                 workCount += polled;
 
@@ -446,6 +467,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         }
     }
 
+    // 共识模块指挥服务切换日志源(重启、换届、重放、追赶时都会来一次)
     void onJoinLog(
         final long logPosition,
         final long maxLogPosition,
@@ -458,6 +480,8 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         final String logChannel)
     {
         logAdapter.maxLogPosition(logPosition);
+        // 只记成待处理事件, **不立即切换**: 当前可能正消费日志到一半,
+        // 切换要等本轮到达安全点后再做
         activeLogEvent = new ActiveLogEvent(
             logPosition,
             maxLogPosition,
@@ -480,6 +504,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         requestedAckPosition = logPosition;
     }
 
+    // 请求路径终点: 把 committed 日志里的会话消息投递给使用方 service
     void onSessionMessage(
         final long logPosition,
         final long clusterSessionId,
@@ -489,6 +514,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         final int length,
         final Header header)
     {
+        // 回调前先推进 logPosition/clusterTime: 服务在 onSessionMessage 里读到的集群时钟与本条消息严格一致
         this.logPosition = logPosition;
         clusterTime = timestamp;
         final ClientSession clientSession = sessionByIdMap.get(clusterSessionId);
@@ -655,6 +681,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         ctx.countedErrorHandler().onError(ex);
     }
 
+    // 服务回包出口(egress): 把响应经会话的 responsePublication 发回客户端
     long offer(
         final long clusterSessionId,
         final Publication publication,
@@ -662,8 +689,10 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         final int offset,
         final int length)
     {
-        checkForValidClientSessionInvocation();
+        checkForValidClientSessionInvocation();  // 只允许在服务回调线程内调用, 保证单写入者与确定性
 
+        // follower / 日志重放时 egress 未就绪: 返回 MOCKED_OFFER(伪成功)而不真发 —— 只有 leader 才回客户端,
+        // 但服务逻辑要在所有节点确定性一致, 假装成功才能让使用方的 while(offer<=0) 重试循环不至于永远打转
         if (!isEgressReady)
         {
             return ClientSession.MOCKED_OFFER;
@@ -674,6 +703,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
             return Publication.NOT_CONNECTED;
         }
 
+        // 回包也套上 clusterSessionId + 集群时间戳的会话头, 再发出
         sessionMessageHeaderEncoder
             .clusterSessionId(clusterSessionId)
             .timestamp(clusterTime);
@@ -761,8 +791,10 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         }
     }
 
+    // 服务侧恢复: 等共识模块发布的 RecoveryState 计数器 → 读起点 → 有快照就加载、否则全新启动 → ack 回共识模块
     private void recoverState(final CountersReader counters)
     {
+        // 同步点: 自旋等 RecoveryState 计数器出现, 从中读回恢复起点(logPosition / 集群时间 / 任期)
         final int recoveryCounterId = awaitRecoveryCounter(counters);
         logPosition = RecoveryState.getLogPosition(counters, recoveryCounterId);
         clusterTime = RecoveryState.getTimestamp(counters, recoveryCounterId);
@@ -775,6 +807,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         activeLifecycleCallback = LIFECYCLE_CALLBACK_ON_START;
         try
         {
+            // 有效任期 = 集群此前已产生过快照: 按 serviceId 取本服务那份快照 recordingId 加载; 否则是全新集群, 直接 onStart
             if (NULL_VALUE != leadershipTermId)
             {
                 snapshotRecordingId = RecoveryState.getSnapshotRecordingId(counters, recoveryCounterId, serviceId);
@@ -794,6 +827,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
             activeLifecycleCallback = LIFECYCLE_CALLBACK_NONE;
         }
 
+        // ack 回共识模块: 告知本服务已恢复到 logPosition(异常则 relevantId=NULL, 让它知道启动失败). 这正是共识模块那道屏障等的信号
         final long id = ackId++;
         final long relevantId = (null == exception) ? aeron.clientId() : NULL_VALUE;
         while (!consensusModuleProxy.ack(logPosition, clusterTime, id, relevantId, serviceId))
@@ -812,6 +846,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         }
     }
 
+    // 自旋等共识模块发布 RecoveryState 计数器(按 clusterId 找); 这是服务与共识模块之间恢复握手的同步点
     private int awaitRecoveryCounter(final CountersReader counters)
     {
         idleStrategy.reset();
@@ -947,6 +982,7 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         return new ReadableCounter(counters, counters.getCounterRegistrationId(counterId), counterId);
     }
 
+    // 从 Archive replay 出本服务的快照录制, loadState 解码回业务状态, 再 service.onStart(带快照 image)让使用方接管
     private void loadSnapshot(final long recordingId)
     {
         try (AeronArchive archive = AeronArchive.connect(ctx.archiveContext().clone()))
@@ -999,30 +1035,34 @@ final class ClusteredServiceAgent extends ClusteredServiceAgentRhsPadding implem
         timeUnit = snapshotLoader.timeUnit();
     }
 
+    // 服务侧打快照(与共识模块侧同构): 开一条快照流让 Archive 录制, 先写框架状态、再让使用方写业务状态, 等录完返回 recordingId
     private long onTakeSnapshot(final long logPosition, final long leadershipTermId)
     {
         try (AeronArchive archive = AeronArchive.connect(ctx.archiveContext().clone());
             ExclusivePublication publication = aeron.addExclusivePublication(
                 ctx.snapshotChannel(), ctx.snapshotStreamId()))
         {
+            // 快照不是文件, 而是一条被 Archive 录制下来的流
             final String channel = ChannelUri.addSessionId(ctx.snapshotChannel(), publication.sessionId());
             archive.startRecording(channel, ctx.snapshotStreamId(), LOCAL, true);
             final CountersReader counters = aeron.countersReader();
             final int counterId = awaitRecordingCounter(publication.sessionId(), counters, archive);
             final long recordingId = RecordingPos.getRecordingId(counters, counterId);
 
-            snapshotState(publication, logPosition, leadershipTermId);
+            snapshotState(publication, logPosition, leadershipTermId);  // 先写框架状态(会话游标、时钟等)
             checkForClockTick(nanoClock.nanoTime());
             archive.checkForErrorResponse();
 
-            service.onTakeSnapshot(publication);
+            service.onTakeSnapshot(publication);  // 再让使用方把业务状态写进同一条快照流
 
+            // 等录制位置追上发布位置, 确认整条快照已落盘才返回
             awaitRecordingComplete(recordingId, publication.position(), counters, counterId, archive);
 
             return recordingId;
         }
         catch (final ArchiveException ex)
         {
+            // 磁盘写满导致快照无法完成是致命错误: 终止 Agent, 不带病继续
             if (ex.errorCode() == ArchiveException.STORAGE_SPACE)
             {
                 throw new AgentTerminationException(ex);

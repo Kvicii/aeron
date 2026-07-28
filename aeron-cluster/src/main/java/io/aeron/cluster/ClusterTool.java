@@ -37,6 +37,24 @@ import io.aeron.config.DefaultType;
 
 /**
  * Tool for control and investigating the state of a cluster node.
+ * <p>
+ * 集群运维排障的<b>主命令行入口</b>。传入集群目录 + 子命令,对着<b>已在运行(或已停止)的节点</b>的
+ * 磁盘文件与共享内存做只读检查或下发控制指令。命令分两类,排障时务必分清:
+ * <ul>
+ *     <li><b>只读检查</b>(describe/pid/recording-log/errors/list-members/is-leader/
+ *     describe-latest-cm-snapshot 等):读 mark file、CnC 计数器、recording.log、错误日志,
+ *     <b>不改状态、不需要节点配合</b>,节点停了也能查。排障第一步基本都在这里。</li>
+ *     <li><b>控制指令</b>(snapshot/suspend/resume/shutdown/abort/backup-query/
+ *     invalidate-latest-snapshot/validate-recording-log 等):通过<b>拨动共享内存的 toggle 计数器</b>
+ *     (见 {@link ClusterControl}/{@link NodeControl})让<b>正在运行的 leader</b> 执行动作,
+ *     因此节点必须活着,且多为仅对 leader 生效。</li>
+ * </ul>
+ * <p>
+ * 少数命令会<b>原地改写 recording.log 文件</b>(sort-recording-log / seed-recording-log-from-snapshot /
+ * invalidate-latest-snapshot),属于修复手段,<b>应在节点停止时做</b>,否则与运行中的写入竞争。
+ * <p>
+ * 具体每条命令的实现见 {@link ClusterToolOperator};本类只负责参数解析与命令分发。
+ * 退出码有意义:如 is-leader 用 0/非 0 表示"是否 leader",可直接用于脚本判断。
  * <pre>
  * Usage: ClusterTool &#60;cluster-dir&#62; &#60;command&#62; [options]
  *                         describe: prints out all descriptors in the mark file.

@@ -30,6 +30,21 @@ import io.aeron.logbuffer.Header;
 import org.agrona.DirectBuffer;
 import org.agrona.collections.ArrayUtil;
 
+/**
+ * 客户端<b>入口</b>（ingress）的解码分发器: 把客户端发来的请求解出并转交
+ * {@link ConsensusModuleAgent}. 出口方向由 {@link EgressPublisher} 负责.
+ * <p>
+ * 两条订阅并存: UDP 的给远程客户端, IPC 的给同机进程内客户端（省掉网络栈）,
+ * 各配一个 {@link ControlledFragmentAssembler} 重组分片——两条流的分片不能共用重组器.
+ * <p>
+ * 用 <b>Controlled</b> 而非普通 FragmentHandler 是关键: 处理函数返回
+ * {@code Action.ABORT} 即可让本条消息<b>留在流里下轮重投</b>. 日志 Publication 背压时,
+ * 共识模块正是靠它把压力原样传导回客户端, 既不丢消息也不需要在模块内部缓存队列.
+ * <p>
+ * 会话消息（SessionMessageHeader, 即业务消息）走独立的快速分支而不进 switch:
+ * 它是流量的绝大多数, 少一次 switch 与解码就是热路径上的实打实收益;
+ * 其余控制类消息（连接、关闭、保活、质询应答、管理请求）才走下面的分派.
+ */
 class IngressAdapter implements AutoCloseable
 {
     private final int fragmentPollLimit;

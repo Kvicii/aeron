@@ -82,6 +82,17 @@ import static org.agrona.SystemUtil.loadPropertiesFiles;
  * Container for a service in the cluster managed by the Consensus Module. This is where business logic resides and
  * loaded via {@link ClusteredServiceContainer.Configuration#SERVICE_CLASS_NAME_PROP_NAME} or
  * {@link ClusteredServiceContainer.Context#clusteredService(ClusteredService)}.
+ * <p>
+ * 服务容器的<b>门面与配置入口</b>, 与 {@link io.aeron.cluster.ConsensusModule} 对称:
+ * 真正干活的是 {@link ClusteredServiceAgent}, 本类负责组装 {@link Context}、
+ * 分配计数器、启动线程.
+ * <p>
+ * 容器与共识模块是<b>各自独立的进程/线程</b>, 只经 IPC 控制通道与共享内存计数器通信.
+ * 因此业务服务的耗时操作不会阻塞共识与选举——这是把二者拆开的主要理由.
+ * <p>
+ * 一个集群可配置多个服务（{@code serviceId} 从 0 起编号）, 每个服务一个容器实例;
+ * 它们都消费同一条日志, 各自维护状态、各自打快照, 但必须<b>共同确认</b>快照与关停位置
+ * （见共识模块侧的 {@code ServiceAck}）.
  */
 @Versioned
 public final class ClusteredServiceContainer implements AutoCloseable

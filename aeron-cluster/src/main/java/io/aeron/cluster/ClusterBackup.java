@@ -72,6 +72,13 @@ import static org.agrona.SystemUtil.getDurationInNanos;
 
 /**
  * Backup component which can run remote from a cluster which polls for snapshots and replicates the log.
+ * <p>
+ * <b>热备节点的进程入口与配置</b>, 真正干活的是 {@link ClusterBackupAgent}(状态机与流程见那里).
+ * 与 {@code ConsensusModule} 并列但轻得多: 它不参与共识、没有服务容器, 只需要一个 Archive 来存
+ * 拉回来的快照与日志.
+ * <p>
+ * 备份进度同样发布成计数器(BACKUP_STATE / LIVE_LOG_POSITION / NEXT_QUERY_DEADLINE),
+ * 于是运维能在外部直接观测"备份到哪了、下次查询何时发生", 无需连进备份进程.
  */
 @Versioned
 public final class ClusterBackup implements AutoCloseable

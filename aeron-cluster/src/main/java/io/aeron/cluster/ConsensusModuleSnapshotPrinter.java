@@ -23,6 +23,17 @@ import java.util.concurrent.TimeUnit;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+/**
+ * Prints a consensus-module snapshot in human-readable form for the {@code describe-latest-cm-snapshot} command.
+ * <p>
+ * 共识模块快照的<b>可读转储器</b>。它是 {@link ConsensusModuleSnapshotListener} 的一个诊断实现——
+ * 复用了正常恢复时那套 {@link ConsensusModuleSnapshotAdapter} 解码流水线,但每个 on* 回调不是"装回内存",
+ * 而是把字段 println 出来(附 hex dump)。这正是我给 Listener 加注释时说的"每个回调都带原始
+ * buffer/offset/length,留给旁路消费者"的用途。
+ * <p>
+ * 排障用途:快照恢复失败或状态可疑时,离线 dump 出最近一份共识模块快照的内容——会话表、定时器、
+ * 待发消息、id 游标——核对是否符合预期,而无需真的把节点起起来。
+ */
 class ConsensusModuleSnapshotPrinter implements ConsensusModuleSnapshotListener
 {
     private final PrintStream out;

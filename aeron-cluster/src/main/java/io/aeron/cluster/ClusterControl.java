@@ -32,6 +32,13 @@ import static io.aeron.CncFileDescriptor.*;
 /**
  * Toggle control {@link ToggleState}s for a cluster node such as {@link ToggleState#SUSPEND} or
  * {@link ToggleState#RESUME}. This can only be applied to the {@link io.aeron.cluster.service.Cluster.Role#LEADER}.
+ * <p>
+ * 集群级运维开关: 外部工具（如 {@code ClusterTool}）通过<b>写共享内存计数器</b>来指挥集群
+ * 挂起、打快照、关停. 不走网络也不需要认证与管理端口——能 mmap 到集群 CnC 文件就有权操作,
+ * 安全边界因此落在文件系统权限上.
+ * <p>
+ * 只对 <b>leader</b> 有效: 这些动作都要写进日志复制给全体, 只有 leader 能做.
+ * 对 follower 拨动开关不会有任何效果.
  */
 public final class ClusterControl
 {
@@ -39,6 +46,16 @@ public final class ClusterControl
      * Toggle states for controlling the cluster node once it has entered the active state after initialising.
      * The toggle can only we switched into a new state from {@link #NEUTRAL} and will be reset by the
      * {@link io.aeron.cluster.ConsensusModule} once the triggered action is complete.
+     * <p>
+     * 开关的工作方式是一次<b>握手</b>而非简单赋值: 外部把计数器从 NEUTRAL 用 CAS 拨到目标动作,
+     * 共识模块在慢路径上轮询到该值、执行完动作后再把它<b>拨回 NEUTRAL</b>.
+     * 因此"计数器回到 NEUTRAL"就是动作已完成的信号, 外部据此判断是否生效, 无需额外的回执通道.
+     * <p>
+     * CAS 而非直接写有两重作用: 保证多个运维进程并发拨动时只有一个生效;
+     * 以及避免在上一个动作尚未完成（计数器还没回 NEUTRAL）时覆盖掉它.
+     * 唯一的例外是 RESUME 允许从 SUSPEND 直接 CAS——挂起态本就该能被恢复.
+     * <p>
+     * INACTIVE 表示节点尚未就绪（未完成选举或非 leader）, 此时任何拨动都不会被接受.
      */
     public enum ToggleState
     {

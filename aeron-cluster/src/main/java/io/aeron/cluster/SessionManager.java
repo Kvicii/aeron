@@ -63,6 +63,24 @@ import static io.aeron.cluster.ConsensusModuleAgent.logAppendSessionOpen;
 import static io.aeron.cluster.client.AeronCluster.Configuration.PROTOCOL_SEMANTIC_VERSION;
 import static java.util.concurrent.TimeUnit.NANOSECONDS;
 
+/**
+ * 客户端会话的<b>登记表与生命周期驱动器</b>, 由 {@link ConsensusModuleAgent} 持有并在每个
+ * duty cycle 调用. {@link ClusterSession} 负责单个会话的状态, 这里负责它们的集合与推进.
+ * <p>
+ * 会话按处理阶段分放在几个列表里, 而不是混在一张表按状态过滤——这样每轮只需遍历真正需要
+ * 推进的那一小撮, 已 OPEN 的会话(通常是绝大多数)不参与轮询:
+ * <ul>
+ *     <li>{@code sessionByIdMap} + {@code sessions}: 已打开的会话, 一张按 id 查、一张按序遍历;</li>
+ *     <li>{@code pending*}: 连接与认证过程中的会话, 由 processPendingSessions 逐轮推进;</li>
+ *     <li>{@code rejected*}: 认证/授权失败, 待把拒绝原因发回客户端后关闭;</li>
+ *     <li>{@code redirectUserSessions}: 客户端连错了节点(本节点非 leader), 待回 REDIRECT
+ *     告知真正的 leader 地址;</li>
+ *     <li>{@code uncommittedClosedSessions}: 已写入关闭事件但尚未提交的会话——若换主导致该事件
+ *     被截断, 这些会话需**复活回 CLOSING** 重走关闭流程(见 restoreUncommittedSessions).</li>
+ * </ul>
+ * user 与 backup 两套 pending/rejected 分开, 是为了给外围节点的请求独立的并发上限,
+ * 避免备份查询挤占业务客户端的会话额度.
+ */
 class SessionManager
 {
     private final Long2ObjectHashMap<ClusterSession> sessionByIdMap = new Long2ObjectHashMap<>();
@@ -79,6 +97,7 @@ class SessionManager
     private final ArrayDeque<List<StandbySnapshotEntry>> pendingStandbySnapshotNotifications = new ArrayDeque<>();
     private final ArrayDeque<DelayedStandbySnapshotNotification> delayedStandbySnapshotNotifications =
         new ArrayDeque<>();
+    // (日志位置, 该位置提交后可推进到的 sessionId) 成对入队, 见 nextCommittedSessionId 的说明.
     private final LongArrayQueue uncommittedNextCommittedSessionIds = new LongArrayQueue(Long.MAX_VALUE);
 
     private final int memberId;
@@ -107,6 +126,11 @@ class SessionManager
     private final long standbySnapshotNotificationProcessingDelayNs;
     private final MutableDirectBuffer tempBuffer = new ExpandableArrayBuffer();
 
+    // 两个游标的区别是理解会话 id 分配的关键:
+    //   nextSessionId       —— leader 每接一个客户端就乐观自增, 但此时 SessionOpen 尚未提交;
+    //   nextCommittedSessionId —— 只在对应的 SessionOpen 日志条目**被多数派提交后**才推进.
+    // 换主时新 leader 从后者续号: 前者可能包含旧 leader 分配出去却未提交、随后被截断的号段,
+    // 沿用它会导致新旧会话 id 冲突.
     private long nextSessionId = 1;
     private long nextCommittedSessionId = nextSessionId;
 
@@ -248,6 +272,8 @@ class SessionManager
         final Cluster.Role role,
         final String ingressEndpoints)
     {
+        // 非 leader 不分配真实 id: 这个会话只是用来回一条 REDIRECT 把客户端打发去 leader,
+        // 分配了也是浪费号段, 何况 follower 无权决定会话 id.
         final long clusterSessionId = Cluster.Role.LEADER == role ? nextSessionId++ : NULL_VALUE;
         final ClusterSession session = new ClusterSession(
             memberId,
@@ -288,20 +314,25 @@ class SessionManager
         }
     }
 
+    // 客户端主动关闭会话
     void onSessionClose(final long leadershipTermId, final long clusterSessionId)
     {
         final ClusterSession session = sessionByIdMap.get(clusterSessionId);
         if (null != session && session.isOpen())
         {
+            // 先转 CLOSING 并断开回程
             session.closing(CloseReason.CLIENT_ACTION);
             session.disconnect(aeron, errorHandler);
 
+            // 关闭是复制状态的变更, 必须写进日志; 写入成功才真正移除
             final long timestamp = clusterClock.time();
             if (logPublisher.appendSessionClose(memberId, session, leadershipTermId, timestamp, clusterTimeUnit))
             {
                 logAppendSessionClose(
                     memberId, session.id(), session.closeReason(), leadershipTermId, timestamp, clusterTimeUnit);
                 session.closedLogPosition(logPublisher.position());
+                // 记入未提交集合: 万一这条关闭事件因换主被截断,
+                // restoreUncommittedSessions 还能把会话复活
                 uncommittedClosedSessions.addLast(session);
                 closeSession(session);
             }
@@ -421,6 +452,7 @@ class SessionManager
         onChallengeResponseForSession(pendingUserSessions, correlationId, clusterSessionId, encodedCredentials);
     }
 
+    // 挑战应答入站: 客户端对挑战回了凭证, 找到那条 CHALLENGED 会话把凭证转交 authenticator 二次裁决
     private void onChallengeResponseForSession(
         final ArrayList<ClusterSession> pendingSessions,
         final long correlationId,
@@ -431,6 +463,7 @@ class SessionManager
         {
             final ClusterSession session = pendingSessions.get(i);
 
+            // 只认 id 匹配且正处 CHALLENGED 的会话, 其余忽略(防串号/重复应答)
             if (session.id() == clusterSessionId && session.state() == CHALLENGED)
             {
                 final long nowNs = clusterClock.timeNanos();
@@ -579,6 +612,8 @@ class SessionManager
             leadershipTermId);
     }
 
+    // 推进所有待处理会话的状态机, 每轮一步(非阻塞).
+    // 下面的分支顺序即会话状态的推进顺序
     @SuppressWarnings("checkstyle:methodlength")
     int processPendingSessions(
         final ArrayList<ClusterSession> pendingSessions,
@@ -589,6 +624,7 @@ class SessionManager
     {
         int workCount = 0;
 
+        // 倒序遍历配合 fastUnorderedRemove: 移除 O(1) 且不影响尚未访问的下标
         for (int lastIndex = pendingSessions.size() - 1, i = lastIndex; i >= 0; i--)
         {
             final ClusterSession session = pendingSessions.get(i);
@@ -600,6 +636,7 @@ class SessionManager
                 continue;
             }
 
+            // INIT 豁免超时: 此时回程 publication 还没建起来, 计时尚无意义
             if (nowNs > (session.timeOfLastActivityNs() + sessionTimeoutNs) && session.state() != INIT)
             {
                 ArrayListUtil.fastUnorderedRemove(pendingSessions, i, lastIndex--);
@@ -608,15 +645,19 @@ class SessionManager
                 continue;
             }
 
+            // 认证握手在此按节拍推进: 每轮对未决会话调一次 authenticator 的"做决定"方法.
+            // 回程连通后才触发 —— 认证结果(放行/挑战/拒绝)要能发回客户端才有意义
             if (session.state() == INIT || session.state() == CONNECTING || session.state() == CONNECTED)
             {
                 if (session.isResponsePublicationConnected(aeron, nowNs))
                 {
                     session.state(CONNECTED, "connected");
+                    // 通道就绪: 交 Authenticator 拍板 —— 它经 sessionProxy 置 authenticate / challenge / reject
                     authenticator.onConnectedSession(sessionProxy.session(session), clusterClock.timeMillis());
                 }
             }
 
+            // 已发起挑战: 反复驱动, 直到 authenticator 收到 onChallengeResponse 后经 proxy 放行或拒绝
             if (session.state() == CHALLENGED)
             {
                 if (session.isResponsePublicationConnected(aeron, nowNs))
@@ -625,6 +666,7 @@ class SessionManager
                 }
             }
 
+            // 认证通过: 正式建会话(下面按 CLIENT / BACKUP 分流)
             if (session.state() == AUTHENTICATED)
             {
                 switch (session.action())
@@ -1054,8 +1096,10 @@ class SessionManager
         }
     }
 
+    // commit 位置推进后清理已确认的记录
     void sweepUncommittedSessions(final long commitPosition)
     {
+        // 关闭事件已提交的会话可以彻底忘掉, 再无复活的可能
         while (true)
         {
             final ClusterSession clusterSession = uncommittedClosedSessions.peekFirst();
@@ -1074,11 +1118,14 @@ class SessionManager
         }
     }
 
+    // sweepUncommittedSessions 的反操作, 换主导致日志被截断时调用
     void restoreUncommittedSessions(final long commitPosition)
     {
         ClusterSession session;
         while (null != (session = uncommittedClosedSessions.pollFirst()))
         {
+            // 关闭位置**超出**新 commit 说明该关闭事件已被截断: 必须复活回 CLOSING 重走流程,
+            // 否则客户端认为会话还在而集群已销毁, 双方状态分叉
             if (session.closedLogPosition() > commitPosition)
             {
                 session.closedLogPosition(NULL_POSITION);

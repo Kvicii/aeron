@@ -42,6 +42,21 @@ import static io.aeron.protocol.DataHeaderFlyweight.HEADER_LENGTH;
 
 /**
  * Adapter for reading a log with an upper-bound applied beyond which the consumer cannot progress.
+ * <p>
+ * 服务容器侧的<b>日志读取端</b>, 把日志条目解码后回调给 {@link ClusteredServiceAgent},
+ * 后者再转交使用方的 {@link ClusteredService}. 写入端是共识模块的 {@code LogPublisher}.
+ * <p>
+ * 名字里的 "Bounded"（有上界）是它与普通 adapter 的根本差别, 两重上界:
+ * <ul>
+ *     <li>{@code poll} 的 limit 参数——即 commitPosition, 保证<b>只消费已提交的日志</b>;</li>
+ *     <li>{@code maxLogPosition}——本轮日志的终点, 用于重放场景"读到某处即停"
+ *     （由共识模块经 joinLog 指定）.</li>
+ * </ul>
+ * <p>
+ * 它自行实现分片重组而非套用 {@code ControlledFragmentAssembler}: 因为需要在
+ * {@code Action.ABORT} 时把 builder 的 limit 回退到本条消息之前, 使下轮能从头重来.
+ * 现成的 assembler 没有这个回退语义. {@code nextTermOffset} 校验确保分片连续,
+ * 中间有跳跃(说明丢了片或流被切换)就整体丢弃重来.
  */
 final class BoundedLogAdapter implements ControlledFragmentHandler, AutoCloseable
 {

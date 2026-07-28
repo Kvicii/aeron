@@ -30,6 +30,25 @@ import org.agrona.collections.MutableInteger;
 import static io.aeron.Aeron.NULL_VALUE;
 import static io.aeron.cluster.client.AeronCluster.SESSION_HEADER_LENGTH;
 
+/**
+ * 追踪<b>由服务发起</b>的消息（服务主动往集群日志里投消息, 而非响应客户端）, 每个服务一个实例.
+ * <p>
+ * 这类消息不能直接写日志: 服务运行在所有节点上, 若各节点都写就重复了.
+ * 正确做法是各节点都<b>缓存</b>下来, 但只有 leader 真正把它们追加进日志;
+ * follower 缓存的副本等日志复制回来时按序丢弃（sweep）. 于是无论谁当 leader,
+ * 消息都恰好进入日志一次, 且顺序一致.
+ * <p>
+ * 为此每条消息被赋予一个<b>合成的负数 clusterSessionId</b>（按 serviceId 分段编码,
+ * 与客户端的正数会话 id 天然隔开）, 且严格递增. 两个游标:
+ * {@code nextServiceSessionId} 是本地下一个要发的号, {@code logServiceSessionId} 是
+ * 已在日志中出现的号——follower 靠比较这两者知道该丢弃缓存里的哪些消息.
+ * <p>
+ * 缓冲区是 {@link ExpandableRingBuffer}（可增长环形缓冲, 无逐条对象分配）.
+ * 一个巧妙之处: 消息暂存期间, 会话头里的 <b>timestamp 字段被借用</b>作暂存槽——
+ * {@code Long.MAX_VALUE} 表示"尚未追加", 追加成功后写入其 appendPosition,
+ * 于是 sweep 时只需比较该值与 commit 位置即可判断能否丢弃, 无需另建索引结构.
+ * 真正的集群时间戳在 {@link LogPublisher#appendMessage} 里由 leader 重新赋予, 因此并不冲突.
+ */
 final class PendingServiceMessageTracker
 {
     private static final int SERVICE_MESSAGE_LIMIT = 20;
@@ -84,8 +103,11 @@ final class PendingServiceMessageTracker
         return logServiceSessionId;
     }
 
+    // 服务投递消息时调用
     void enqueueMessage(final MutableDirectBuffer buffer, final int offset, final int length)
     {
+        // 号照发不误, 但只有**超过**已在日志中出现的号才真正入缓存 ——
+        // 否则说明这条消息已经在日志里了(follower 重放到此处), 再缓存会重复投递
         final long clusterSessionId = nextServiceSessionId++;
         if (clusterSessionId > logServiceSessionId)
         {
@@ -119,10 +141,13 @@ final class PendingServiceMessageTracker
         }
     }
 
+    // 换主回滚
     void restoreUncommittedMessages()
     {
         if (uncommittedMessages > 0)
         {
+            // 把已追加但未提交的消息重新标记为"未追加"(timestamp 槽写回 MAX_VALUE),
+            // 于是新任期里会被重新投递一遍. 缓存内容本身不动, 只重置状态标记
             pendingMessages.consume(leaderMessageSweeper, Integer.MAX_VALUE);
             pendingMessages.forEach(PendingServiceMessageTracker::messageReset, Integer.MAX_VALUE);
             uncommittedMessages = 0;

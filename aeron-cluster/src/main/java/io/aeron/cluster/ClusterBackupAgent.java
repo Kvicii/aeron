@@ -74,6 +74,18 @@ import static org.agrona.concurrent.status.CountersReader.NULL_COUNTER_ID;
 
 /**
  * {@link Agent} which backs up a remote cluster by replicating the log and polling for snapshots.
+ * <p>
+ * <b>热备节点</b>: 持续跟随一个远端集群但<b>不参与共识</b>(不投票、不计入 quorum), 纯为灾备/只读副本存在.
+ * 做的事和"恢复中的 follower"几乎一样(拉快照 + 复制日志), 区别是<b>持续进行</b>而非一次性, 且经专门的
+ * BackupQuery/BackupResponse 协议(而非选举)向集群打听状态. 状态机每轮推进一步:
+ * <ul>
+ *     <li>BACKUP_QUERY —— 轮流问集群成员要状态(日志 recordingId、任期、commitPosition 计数器、leader);</li>
+ *     <li>SNAPSHOT_RETRIEVE —— 经 Archive 复制把最新快照拉到本地 backup archive;</li>
+ *     <li>LIVE_LOG_RECORD —— 建订阅, 准备录制集群的 live 日志;</li>
+ *     <li>LIVE_LOG_REPLAY —— 请求一段<b>受 commitPosition 界</b>的 replay 并本地录制(只镜像已提交部分);</li>
+ *     <li>UPDATE_RECORDING_LOG —— 把新的 term / 快照条目写进本地 RecordingLog;</li>
+ *     <li>BACKING_UP —— 稳态跟随, 周期性重新 BACKUP_QUERY; 出错则 RESET_BACKUP 重来.</li>
+ * </ul>
  */
 public final class ClusterBackupAgent implements Agent
 {
@@ -244,6 +256,7 @@ public final class ClusterBackupAgent implements Agent
 
             workCount += consensusSubscription.poll(fragmentAssembler, ConsensusAdapter.FRAGMENT_LIMIT);
 
+            // 状态机主体: 每轮只推进当前状态一步(详见类注释的六态循环)
             switch (state)
             {
                 case BACKUP_QUERY:
@@ -451,6 +464,7 @@ public final class ClusterBackupAgent implements Agent
     }
 
     @SuppressWarnings("MethodLength")
+    // 收到集群的 BackupResponse: 拿到日志 recordingId/任期/commitPosition 计数器/leader; 先校验日志来源可接受, 否则 RESET
     private void onBackupResponse(
         final long correlationId,
         final long logRecordingId,
@@ -667,6 +681,7 @@ public final class ClusterBackupAgent implements Agent
         return 0;
     }
 
+    // BACKUP_QUERY: 轮流选一个集群成员(consensusPublicationGroup)发 BackupQuery 打听集群状态, 超时就换下一个
     private int backupQuery(final long nowMs)
     {
         if (null == consensusPublicationGroup.current() || nowMs > (timeOfLastBackupQueryMs + backupResponseTimeoutMs))
@@ -699,6 +714,7 @@ public final class ClusterBackupAgent implements Agent
         return 0;
     }
 
+    // SNAPSHOT_RETRIEVE: 连上集群 Archive 后, 用 SnapshotReplication 把快照复制到本地 backup archive; 完成转 LIVE_LOG_RECORD
     private int snapshotRetrieve(final long nowMs)
     {
         int workCount = 0;
@@ -744,6 +760,7 @@ public final class ClusterBackupAgent implements Agent
         return workCount;
     }
 
+    // LIVE_LOG_RECORD: 建一条订阅准备录制集群的 live 日志(catchupEndpoint 带 :0 时先解析出实际端口再定回放通道)
     private int liveLogRecord(final long nowMs)
     {
         int workCount = 0;
@@ -806,6 +823,7 @@ public final class ClusterBackupAgent implements Agent
         return workCount;
     }
 
+    // LIVE_LOG_REPLAY: 请求集群 Archive 做一段 replay 并本地录制; 完成后转 UPDATE_RECORDING_LOG
     private int liveLogReplay(final long nowMs)
     {
         int workCount = 0;
@@ -825,6 +843,7 @@ public final class ClusterBackupAgent implements Agent
                 final long startPosition = replayStartPosition(logEntry);
                 final long replayId = ctx.aeron().nextCorrelationId();
 
+                // boundedReplay 受 leaderCommitPositionCounterId 限制: 只镜像已提交的日志, 备份永不领先于集群提交点
                 if (clusterArchive.archiveProxy().boundedReplay(
                     clusterLogRecordingId,
                     startPosition,
@@ -904,6 +923,7 @@ public final class ClusterBackupAgent implements Agent
             ArchiveException.errorCodeAsString((int)poller.relevantId()));
     }
 
+    // UPDATE_RECORDING_LOG: 把这轮拿到的新 term 与快照条目写进本地 RecordingLog, 使备份的账本与集群对齐
     private int updateRecordingLog(final long nowMs)
     {
         boolean wasRecordingLogUpdated = false;

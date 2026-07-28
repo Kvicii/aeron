@@ -21,6 +21,19 @@ import org.agrona.CloseHelper;
 import org.agrona.collections.LongArrayList;
 import org.agrona.collections.LongHashSet;
 
+/**
+ * Cross-checks the recording log's snapshot entries against what the archive actually holds.
+ * <p>
+ * recording.log 与 Archive 的<b>一致性校验器</b>,由 {@code validate-recording-log} 命令(NodeControl toggle)
+ * 触发运行中节点执行。排障场景:recording.log 里登记了某份快照的 recordingId,但 Archive 里那份录制
+ * 已被删除/损坏——这种"账实不符"会让恢复时找不到快照而失败。
+ * <p>
+ * 做法:逐个拿 recording.log 里有效快照条目的 recordingId 去问 Archive(`getStartPosition`),
+ * 报 {@code UNKNOWN_RECORDING} 的收进 {@code unknownRecordingIds};扫完后把这些条目
+ * <b>就地作废</b>({@code invalidateEntry}),使恢复时自动回退到更早的可用快照。
+ * <p>
+ * 分多次 {@link #poll()} 完成,每轮只查一份,避免长时间占住共识线程(它跑在节点的慢路径上)。
+ */
 class RecordingLogValidator implements AutoCloseable
 {
     private final int memberId;
@@ -69,6 +82,7 @@ class RecordingLogValidator implements AutoCloseable
             }
         }
 
+        // 第一阶段: 每轮取一份, 问 Archive 它在不在. getStartPosition 抛 UNKNOWN_RECORDING 即"账实不符"
         if (!recordingIds.isEmpty())
         {
             final long recordingId = recordingIds.removeAt(recordingIds.size() - 1);
@@ -85,6 +99,7 @@ class RecordingLogValidator implements AutoCloseable
                 }
             }
         }
+        // 第二阶段(全部查完后一次性): 把 Archive 里查无此录的快照条目作废, 恢复时自动退回上一份
         else
         {
             for (final RecordingLog.Entry entry : recordingLog.entries())

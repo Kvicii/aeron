@@ -27,12 +27,23 @@ import java.util.concurrent.TimeUnit;
 
 import static io.aeron.cluster.service.ClusteredServiceContainer.Configuration.SNAPSHOT_TYPE_ID;
 
+/**
+ * 服务容器框架层状态的快照读取端, 与 {@link ServiceSnapshotTaker} 对称: 还原会话列表.
+ * <p>
+ * 顺带从 {@code SnapshotMarker} 里取出 {@code appVersion} 与 {@code timeUnit} 供容器校验——
+ * 快照是用某个应用版本、某种时间单位写的, 若与当前配置不符, 恢复出的状态机行为可能与当初不同,
+ * 属于必须在启动时就拦下的配置错误.
+ * <p>
+ * 边界处理与 {@code ConsensusModuleSnapshotAdapter} 同理: 严格框在 BEGIN..END 之间,
+ * 读到 END 才算完整.
+ */
 final class ServiceSnapshotLoader implements ControlledFragmentHandler
 {
     private static final int FRAGMENT_LIMIT = 10;
 
     private boolean inSnapshot = false;
     private boolean isDone = false;
+    // 从快照标记里读回的写入方版本与时间单位, 供容器与当前配置比对.
     private int appVersion;
     private TimeUnit timeUnit;
 

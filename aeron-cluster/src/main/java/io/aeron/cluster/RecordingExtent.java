@@ -21,6 +21,16 @@ import io.aeron.archive.client.RecordingDescriptorConsumer;
  * The extent covered by a recording in the archive in terms of position and time.
  *
  * @see io.aeron.archive.client.AeronArchive#listRecording(long, RecordingDescriptorConsumer)
+ * <p>
+ * 查询 Archive 录制信息时的<b>结果承接对象</b>: {@code listRecording} 通过回调返回描述符,
+ * 本类实现该回调, 把关心的几个字段抄进公有字段供调用方读取——比让每个调用方各写一个匿名回调省事.
+ * <p>
+ * 抄的正是重建流所需的全套参数: 起止位置划定数据范围,
+ * initialTermId/termBufferLength/mtuLength/sessionId 则是复原一条 Aeron 流的坐标系,
+ * {@code RecordingLog.planRecovery} 与 {@code addLogPublication} 都靠它们把新流
+ * 精确接续到历史日志的位置上.
+ * <p>
+ * 可复用: 每次查询覆写字段, 因此<b>不能跨查询持有</b>.
  */
 class RecordingExtent implements RecordingDescriptorConsumer
 {

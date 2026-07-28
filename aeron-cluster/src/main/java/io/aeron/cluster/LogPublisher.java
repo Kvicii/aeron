@@ -42,6 +42,22 @@ import static io.aeron.cluster.client.AeronCluster.SESSION_HEADER_LENGTH;
 import static io.aeron.logbuffer.FrameDescriptor.FRAME_ALIGNMENT;
 import static org.agrona.BitUtil.align;
 
+/**
+ * <b>Raft 日志的写入端</b>: leader 独有, 把所有需要复制的事件编码后 offer 到日志 Publication.
+ * 读取端是 {@link LogAdapter}（共识模块侧）与
+ * {@link io.aeron.cluster.service.BoundedLogAdapter}（服务容器侧）.
+ * <p>
+ * 能进日志的事件就是集群状态机的全部输入: 客户端消息、会话开关、定时器到期、
+ * 集群动作（快照/挂起/关停）、新任期宣告. 换句话说, <b>凡是会改变服务状态的事情都必须先经这里</b>,
+ * 这是各节点状态一致的根本保证.
+ * <p>
+ * 这条 Publication 是 MDC 的: 一次 offer 由驱动分发给所有 follower, 复制开销 O(1);
+ * 同时被本地 Archive 录制, 于是"复制"与"持久化"由同一次写入完成.
+ * <p>
+ * {@link #appendMessage} 是热路径, 用了两处优化:
+ * 会话头 encoder 在构造期一次性 wrap 到固定的 {@code sessionHeaderBuffer} 上, 每条消息只改三个字段;
+ * 随后用<b>双缓冲区 offer</b> 把头与客户端消息体一并写出, 免去把消息体拷进拼接缓冲区的一次内存拷贝.
+ */
 final class LogPublisher
 {
     private static final int SEND_ATTEMPTS = 3;

@@ -28,6 +28,14 @@ import org.agrona.DirectBuffer;
  * Proxy for communicating with the Consensus Module over IPC.
  * <p>
  * <b>Note: </b>This class is not for public use.
+ * <p>
+ * 服务容器 --&gt; <b>共识模块</b>方向的控制通道发送端, 与共识模块侧的
+ * {@code ConsensusModuleAdapter} 配对; 反方向是 {@link ServiceAdapter} 与
+ * {@code ServiceProxy}. 四个类合起来构成服务与共识模块之间的双向控制通路.
+ * <p>
+ * 服务通过它请求的都是<b>必须经过共识</b>的动作: 设定/取消定时器（各节点须在同一日志位置触发）、
+ * 关闭会话（是复制状态的变更）、确认 ack（快照与关停的同步点）.
+ * 服务不能自己做这些事, 否则各节点会分叉.
  */
 public final class ConsensusModuleProxy implements AutoCloseable
 {

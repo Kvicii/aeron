@@ -26,10 +26,24 @@ import org.agrona.DirectBuffer;
 
 import static io.aeron.cluster.ConsensusModule.Configuration.SNAPSHOT_TYPE_ID;
 
+/**
+ * 共识模块快照的<b>读取端</b>, 与 {@link ConsensusModuleSnapshotTaker} 严格对称:
+ * 从 Archive replay 出来的快照流里逐条解码, 回调给 {@link ConsensusModuleSnapshotListener}
+ * （实现者是 {@code ConsensusModuleAgent}）逐项还原状态.
+ * <p>
+ * 用 {@code inSnapshot} 与 {@code isDone} 两个标志把整条流<b>框在 BEGIN 与 END 之间</b>:
+ * 重复 BEGIN 或没 BEGIN 就来内容都是文件损坏的迹象, 直接抛异常而非尽力而为——
+ * 从半份快照恢复出来的状态机是错的, 而且错得无声无息, 远不如启动就失败.
+ * 只有读到 END 才置 {@code isDone}, 调用方据此确认这份快照完整可用.
+ * <p>
+ * 用 {@link ImageControlledFragmentAssembler} 而非普通 assembler:
+ * 快照条目（如带长 responseChannel 的会话）可能跨分片, 且需要 Controlled 语义在解码出错时中止.
+ */
 class ConsensusModuleSnapshotAdapter implements ControlledFragmentHandler
 {
     static final int FRAGMENT_LIMIT = 10;
 
+    // 快照流的边界标志: 必须严格处在 BEGIN..END 之间, isDone 仅在读到 END 后置位.
     private boolean inSnapshot = false;
     private boolean isDone = false;
 

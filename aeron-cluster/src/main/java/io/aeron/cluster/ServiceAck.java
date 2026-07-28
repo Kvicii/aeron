@@ -25,6 +25,17 @@ import static io.aeron.Aeron.NULL_VALUE;
 
 /**
  * State holder for ACKs from each of the {@link io.aeron.cluster.service.ClusteredService}s.
+ * <p>
+ * 快照、换届、关停这类动作必须<b>所有服务在同一日志位置一起完成</b>, 共识模块才能继续.
+ * 每个服务一个 ack 队列, 本类提供"是否全体到齐"的判据与取值.
+ * <p>
+ * 三个字段各司其职: {@code ackId} 标识第几轮 ack（递增, 用于区分先后两轮）,
+ * {@code logPosition} 标识确认的位置, {@code relevantId} 是随 ack 捎带的返回值——
+ * 打快照时它是该服务快照的 recordingId, 首次连接时是服务的客户端 id.
+ * <p>
+ * {@link #hasReached} 只看每个队列的<b>队头</b>: 队列天然有序, 队头就是最早未处理的那轮.
+ * 队头的 ackId 或 logPosition 与预期不符会直接抛异常而非等待——那意味着某个服务
+ * 跳过或错序确认了, 属于不可恢复的状态破坏, 静默容忍只会让问题在更远处爆发.
  */
 final class ServiceAck
 {

@@ -29,6 +29,16 @@ import org.agrona.concurrent.UnsafeBuffer;
  * <p>
  * <b>Note:</b> This class is NOT threadsafe for updating {@link #clusterSessionId(long)} or
  * {@link #leadershipTermId(long)}. Each publisher thread requires its own instance.
+ * <p>
+ * 拿 {@link AeronCluster#ingressPublication()} 裸发 ingress 时用它拼会话头.
+ * 做的事与 {@link AeronCluster#offer(DirectBuffer, int, int)} 内部一样: 预先填好的头缓冲 + 业务缓冲
+ * 走双缓冲区 offer, 免去把消息拷进拼接缓冲.
+ * <p>
+ * 代价是 {@link AeronCluster} 帮你做的那部分要自己接: offer 的返回值必须回喂
+ * {@link AeronCluster#trackIngressPublicationResult(long)}, 否则客户端感知不到 leader 断连,
+ * 也不会切到等新 leader 的状态.
+ * <p>
+ * 非线程安全的根因: 头缓冲是实例字段, 两个 setter 直接改这块内存, 多线程共用会把头写串.
  */
 public final class IngressSessionDecorator
 {
@@ -57,6 +67,9 @@ public final class IngressSessionDecorator
      */
     public IngressSessionDecorator(final long clusterSessionId, final long leadershipTermId)
     {
+        // 会话头只在构造期编码一次, 之后每次 offer 复用同一块内存(改字段也是原地改)
+        // timestamp 客户端填什么都不影响: 集群侧解 ingress 时不读这个字段, 定序时间由 leader 赋予,
+        // 有意义的时间戳是 egress 回包里 onMessage 拿到的那个
         sessionMessageHeaderEncoder
             .wrapAndApplyHeader(headerBuffer, 0, new MessageHeaderEncoder())
             .leadershipTermId(leadershipTermId)
@@ -78,6 +91,10 @@ public final class IngressSessionDecorator
 
     /**
      * Reset the leadership term id in the header.
+     * <p>
+     * 换主后必须更新: leader 只处理任期相符的 ingress 消息, 任期过期的<b>静默丢弃</b>(不报错也不回执),
+     * 症状就是"消息发出去了却永远没有响应". 新任期从
+     * {@link EgressListener#onNewLeader(long, long, int, String)} 回调里取.
      *
      * @param leadershipTermId to be set in the header.
      * @return this for a fluent API.

@@ -42,11 +42,25 @@ import java.util.function.Consumer;
  * except the session lifecycle methods {@link ClusteredService#onSessionOpen(ClientSession, long)},
  * {@link ClusteredService#onSessionClose(ClientSession, long, CloseReason)},
  * and {@link ClusteredService#onNewLeadershipTermEvent(long, long, long, long, int, int, TimeUnit, int)}.
+ * <p>
+ * 服务<b>反向调用集群</b>的接口, 与 {@link ClusteredService}（集群回调服务）方向相反,
+ * 二者合起来构成使用方与框架的完整契约. 实现类就是 {@code ClusteredServiceAgent} 本身.
+ * <p>
+ * 服务能通过它做四类事: 取集群状态（角色、成员 id、集群时间、会话列表）、
+ * 向集群投递消息（{@code offer} / {@code tryClaim}, 会经日志复制到所有节点）、
+ * 设定与取消定时器、取 {@code idleStrategy} 用于长任务中礼貌让出 CPU.
+ * <p>
+ * 两个易错点: {@link #time()} 返回的是<b>集群时间</b>（leader 赋予并随日志复制）,
+ * 业务里凡是需要"现在几点"的地方都必须用它, 用 {@code System.currentTimeMillis()}
+ * 会立刻破坏确定性; 以及生命周期回调里不可发消息或设定时器（见上方英文说明）.
  */
 public interface Cluster
 {
     /**
      * Role of the node in the cluster.
+     * <p>
+     * 节点角色, 与 Raft 的三态一致. 角色码实时写入 cluster-node-role 计数器（共享内存）,
+     * 外部工具与服务都可零成本读取; 构造器强制 code 等于 ordinal 以保证外部按码解读不漂移.
      */
     enum Role
     {

@@ -27,6 +27,15 @@ import org.agrona.collections.ArrayUtil;
 
 /**
  * Poller for the egress from a cluster to capture administration message details.
+ * <p>
+ * 专用于<b>建连阶段</b>的 egress 轮询器, 与稳定运行期的 {@link EgressAdapter} 分工不同:
+ * 那个把消息分发给业务监听器, 这个把收到的<b>控制类应答</b>（SessionEvent、Challenge、
+ * NewLeaderEvent）解出来<b>存成字段</b>供调用方直接读取.
+ * <p>
+ * 之所以要这样: 建连时还没有会话, 也就没有业务监听器可分发, 调用方需要的是
+ * "这次 poll 到底收到了什么"——是连接成功、认证质询, 还是 REDIRECT 让我改连别处.
+ * 因此 {@code onFragment} 收到一条完整消息后返回 {@code Action.BREAK} 停止本轮,
+ * 保证一次 poll 只捕获一条应答, 调用方读取字段时不会被后一条覆盖.
  */
 public final class EgressPoller implements ControlledFragmentHandler
 {

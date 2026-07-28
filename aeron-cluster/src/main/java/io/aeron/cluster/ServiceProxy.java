@@ -23,6 +23,20 @@ import io.aeron.cluster.service.Cluster;
 import io.aeron.logbuffer.BufferClaim;
 import org.agrona.*;
 
+/**
+ * 共识模块 --&gt; <b>服务容器</b>方向的控制通道发送端, 反方向由
+ * {@link ConsensusModuleAdapter} 接收（服务容器侧对应
+ * {@link io.aeron.cluster.service.ServiceAdapter} 与
+ * {@link io.aeron.cluster.service.ConsensusModuleProxy}）.
+ * <p>
+ * 这条通道只走<b>控制指令</b>, 不走业务数据: 业务数据由服务直接订阅日志流获得.
+ * 最重要的一条是 {@code joinLog}——告诉服务"去订阅这个 channel/streamId/sessionId,
+ * 从 logPosition 开始消费到 maxLogPosition 为止". 换届、重放、追赶时共识模块都靠它
+ * 指挥服务切换日志源, 服务本身不需要理解选举.
+ * <p>
+ * 通道默认是 IPC（共识模块与服务容器通常同机同进程组）, 所以这里的重试次数比网络通道更多:
+ * 本地通道的失败几乎只可能是瞬时背压, 多试几次即可, 不必放弃.
+ */
 final class ServiceProxy implements AutoCloseable
 {
     private static final int SEND_ATTEMPTS = 5;

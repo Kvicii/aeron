@@ -24,6 +24,24 @@ import org.agrona.collections.Long2LongHashMap;
 
 import java.util.ArrayList;
 
+/**
+ * 把多份 recording <b>逐个串行</b>复制过来, 是 {@link RecordingReplication}（单份复制）之上的编排层.
+ * <p>
+ * 串行而非并行是刻意的: 复制走的是 Archive 之间的网络传输, 并发拉多份只会互相抢带宽,
+ * 总时长不变却让每一份都变慢, 且失败重试的粒度更难控制.
+ * {@code recordingCursor} 就是这个串行队列的游标, 每完成一份加一.
+ * <p>
+ * 完成的判据是 {@code hasSynced} 而非 {@code hasReplicationEnded}: 后者只表示复制会话结束,
+ * 可能是超时或出错; <b>只有 synced 才说明源与目标真正一致</b>. 未 synced 时不推进游标,
+ * 而是就地重建 {@link RecordingReplication} 重试同一份 —— 这是本类的重试机制.
+ * <p>
+ * {@code recordingsCompleted} 记 srcRecordingId 到 dstRecordingId 的映射: 复制到本地后
+ * recordingId 会变（本地 Archive 自行分配）, 调用方要靠这张表把"源那边的第几份"
+ * 换算成"我本地的第几份".
+ * <p>
+ * 两个使用方: {@link SnapshotReplication}（备份节点拉快照）与
+ * {@link StandbySnapshotReplicator}（standby 节点拉快照）.
+ */
 final class MultipleRecordingReplication implements AutoCloseable
 {
     private final AeronArchive archive;
@@ -99,6 +117,7 @@ final class MultipleRecordingReplication implements AutoCloseable
         recordingsPending.add(new RecordingInfo(srcRecordingId, dstRecordingId, stopPosition));
     }
 
+    // 串行推进: 无在途复制则起一个, 有则 poll 它
     int poll(final long nowNs)
     {
         if (isComplete())
@@ -127,8 +146,10 @@ final class MultipleRecordingReplication implements AutoCloseable
                     recordingReplication.position(),
                     recordingReplication.hasSynced());
 
+                // 判据是 synced 而非 ended: 后者只表示会话结束, 可能是超时或出错
                 if (recordingReplication.hasSynced())
                 {
+                    // 记下 src -> dst 的 id 映射(本地 Archive 会另行分配 id)并推进游标
                     recordingsCompleted.put(pending.srcRecordingId, recordingReplication.recordingId());
                     recordingCursor++;
 
@@ -138,6 +159,7 @@ final class MultipleRecordingReplication implements AutoCloseable
                 }
                 else
                 {
+                    // 这一份没拉完整: **原地重建重试同一份**, 游标不动
                     final RecordingReplication replication = recordingReplication;
                     recordingReplication = null;
                     CloseHelper.close(replication);

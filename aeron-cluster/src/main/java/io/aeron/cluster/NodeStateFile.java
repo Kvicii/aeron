@@ -67,6 +67,22 @@ import static org.agrona.concurrent.UnsafeBuffer.ALIGNMENT;
  *     &lt;Cluster Members&gt;
  *     &lt;Node State Footer&gt;
  * </pre>
+ * <p>
+ * <b>节点私有的持久化状态</b>, 落地为集群目录下的 {@code node-state.dat}.
+ * 关键在"私有"二字——它存的东西<b>绝不能进快照</b>: 快照是复制状态, 会被传播到其他节点,
+ * 而 candidateTermId 记录的是"本节点在第几任期投过票", 属于本机独有的事实, 传给别人即是错的.
+ * 这就是它与 {@link RecordingLog}（也在集群目录, 但记的是全局日志元数据）分开的理由.
+ * <p>
+ * <b>为什么必须持久化</b>: Raft 要求"同一任期内一个节点最多投一票", 且这条约束必须<b>跨重启成立</b>.
+ * 若投票只记在内存里, 节点投完票立即崩溃重启, 就会忘记投过票而在同一任期再投一次,
+ * 于是同一任期可能选出两个 leader —— 已提交的日志随之可能丢失.
+ * 因此 {@link #updateCandidateTermId} 写完必须 {@code force()} 落盘（受 fileSyncLevel 控制）,
+ * 只写进 page cache 是不够的.
+ * <p>
+ * 文件用 mmap 映射, 结构为"头 + 若干条目 + 尾"的<b>可扩展</b>布局:
+ * 每个条目带标准 SBE 消息头(含 frameLength), 读取时按长度逐个跳过直到遇见目标 templateId 或尾部
+ * （见 {@link #scanForMessageTypeOffset}）. 新版本可以插入新条目类型, 旧版本扫描时自然跳过,
+ * 无需版本协商. 所有条目按 8 字节对齐, 保证需要 volatile 访问的字段落在对齐边界上.
  */
 public class NodeStateFile implements AutoCloseable
 {
@@ -256,9 +272,14 @@ public class NodeStateFile implements AutoCloseable
      */
     public void updateCandidateTermId(final long candidateTermId, final long logPosition, final long timestampMs)
     {
+        // 前两个用普通写
         buffer.putLong(candidateTermDecoder.offset() + CandidateTermDecoder.logPositionEncodingOffset(), logPosition);
         buffer.putLong(candidateTermDecoder.offset() + CandidateTermDecoder.timestampEncodingOffset(), timestampMs);
+        // candidateTermId 最后用 volatile 写(store-release): 保证前两个写对"读到新任期的一方"
+        // 必然可见, 读侧因此不会看到撕裂的组合. 构造期非要校验此偏移 8 字节对齐正是为它 ——
+        // 未对齐的 volatile 访问不保证原子
         buffer.putLongVolatile(candidateTermIdOffset, candidateTermId);
+        // 必须落盘: 投票记录的全部价值就在于能扛住崩溃, 留在 page cache 等于没写
         syncFile(mappedFile);
     }
 
@@ -270,10 +291,13 @@ public class NodeStateFile implements AutoCloseable
      * @param timestampMs     timestamp of the candidate term id change.
      * @return the new candidate term id.
      */
+    // "提议"而非"设置". Election 里所有提名与投票前都经这里, 返回值才是真正生效的任期
     public long proposeMaxCandidateTermId(final long candidateTermId, final long logPosition, final long timestampMs)
     {
         final long existingCandidateTermId = candidateTerm.candidateTermId();
 
+        // 只有更大才写入 —— 这个单调性正是防任期回退的闸门: 无论调用方基于何种陈旧认知
+        // 提议一个较小的任期, 都不可能把已承诺过的任期改小, 于是不会"重启后又对旧任期投一次票"
         if (candidateTermId > existingCandidateTermId)
         {
             updateCandidateTermId(candidateTermId, logPosition, timestampMs);
@@ -305,6 +329,8 @@ public class NodeStateFile implements AutoCloseable
         candidateTermIdOffset = calculateAndVerifyCandidateTermIdOffset();
     }
 
+    // 按 frameLength 逐条跳过, 找目标 templateId 的条目偏移.
+    // "按长度跳 + 尾部哨兵"正是可扩展布局的实现: 不认识的条目照样能正确跳过
     private static int scanForMessageTypeOffset(
         final int startPosition,
         final int templateId,
@@ -326,6 +352,7 @@ public class NodeStateFile implements AutoCloseable
             }
             else if (NodeStateFooterEncoder.TEMPLATE_ID == messageHeaderDecoder.templateId())
             {
+                // 撞上尾部哨兵: 本文件没有该条目(旧版本写的), 由调用方处理
                 return Aeron.NULL_VALUE;
             }
 
@@ -335,7 +362,7 @@ public class NodeStateFile implements AutoCloseable
             }
             else if (0 == messageLength)
             {
-                return Aeron.NULL_VALUE;
+                return Aeron.NULL_VALUE;  // 未初始化区域
             }
 
             position += align(messageLength, ALIGNMENT);
@@ -346,6 +373,10 @@ public class NodeStateFile implements AutoCloseable
 
     /**
      * Wrapper class for the candidate term.
+     * <p>
+     * 当前候选任期的只读视图, 直接读 mmap 缓冲区,<b>不缓存</b>——每次调用都是最新值.
+     * 读取顺序与 {@link NodeStateFile#updateCandidateTermId} 的写入顺序配对:
+     * candidateTermId 走 volatile 读(acquire), 另两个字段走普通读, 因而不会读到半更新的组合.
      */
     public final class CandidateTerm
     {

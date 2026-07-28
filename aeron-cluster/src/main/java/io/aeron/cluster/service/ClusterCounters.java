@@ -28,6 +28,15 @@ import static org.agrona.concurrent.status.CountersReader.*;
 /**
  * For allocating and finding cluster associated counters identified by
  * {@link ClusteredServiceContainer.Context#clusterId()}.
+ * <p>
+ * 集群计数器的分配与查找工具. Aeron Cluster 把大量运行状态（角色、模块状态、选举状态、
+ * commit 位置、快照计数等）放在<b>共享内存计数器</b>里, 于是监控与运维工具无需连接、
+ * 无需协议, mmap 到 CnC 文件即可实时读取, 且对被观测进程零开销.
+ * <p>
+ * 关键在于<b>同一台机器可能跑多个集群</b>（不同 clusterId）, 计数器类型 id 却相同,
+ * 因此把 clusterId 编进计数器的 <b>key 区</b>（前 4 字节）用于精确匹配,
+ * 同时拼进 label 便于人读. 查找时按 (typeId, clusterId) 两者定位, 不会串到别的集群上.
+ * 服务级计数器再多带一个 serviceId 后缀以区分同一集群内的多个服务.
  */
 public final class ClusterCounters
 {

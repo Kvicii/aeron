@@ -33,6 +33,18 @@ import java.util.function.Consumer;
  * are guaranteed to expire in order even after Cluster restart, i.e. when the deadlines are in the past.
  * <p>
  * <b>Note:</b> Not thread safe.
+ * <p>
+ * 用<b>小顶堆</b>实现的定时器服务: 堆顶恒为最早到期者, {@code poll} 只需反复看堆顶,
+ * 一旦堆顶未到期即可整体结束——这正是定时器服务需要的访问模式.
+ * 复杂度: 增删 O(log n), 查最早 O(1).
+ * <p>
+ * 上面的 caveat 值得留意: 相同 deadline 的多个定时器<b>触发顺序不确定</b>（堆不是稳定排序）,
+ * 但不同 deadline 之间严格有序, 且这个有序性在集群重启后依然成立
+ * （恢复时 deadline 全在过去, 仍按 deadline 从小到大依次触发）. 业务若依赖同刻定时器的先后,
+ * 必须自己用 correlationId 或状态来定序, 不能指望本类.
+ * <p>
+ * 两处零分配设计: 堆数组按需扩容后不缩容; 被取消或触发的 Timer 对象进 {@code freeTimers}
+ * <b>空闲池</b>复用而非丢给 GC —— 定时器在集群里是高频增删的对象, 复用避免了持续的分配压力.
  */
 final class PriorityHeapTimerService implements TimerService
 {
@@ -40,8 +52,11 @@ final class PriorityHeapTimerService implements TimerService
     private static final int MIN_CAPACITY = 8;
 
     private final TimerHandler timerHandler;
+    // correlationId -> Timer 的旁路索引: 堆本身按 deadline 组织, 无法按 id 查找,
+    // 而取消操作是按 id 来的, 故额外维护这张表(Timer 里存 index 以便定位堆中位置).
     private final Long2ObjectHashMap<Timer> timerByCorrelationId = new Long2ObjectHashMap<>();
     private Timer[] timers = EMPTY_TIMERS;
+    // 空闲 Timer 对象池, 避免高频增删定时器时反复分配.
     private Timer[] freeTimers = EMPTY_TIMERS;
     private int size;
     private int freeTimerCount;
@@ -63,6 +78,7 @@ final class PriorityHeapTimerService implements TimerService
      * @param now current time.
      * @return the number of expired timers
      */
+    // 反复摘堆顶直到"堆空 / 堆顶未到期 / 达到 POLL_LIMIT / handler 拒绝"其一
     public int poll(final long now)
     {
         int expiredTimers = 0;
@@ -74,15 +90,18 @@ final class PriorityHeapTimerService implements TimerService
             final Timer timer = timers[0];
             if (timer.deadline > now)
             {
-                break;
+                break;  // 堆顶都没到期, 后面的更不会
             }
 
+            // 返回 false 时 **break 而非跳过**: 那表示日志追加失败(背压), 此刻必须原样
+            // 保留该定时器且不再处理后面的 —— 否则触发顺序就乱了
             if (!timerHandler.onTimerEvent(timer.correlationId))
             {
                 break;
             }
 
             expiredTimers++;
+            // 标准堆删除: 末元素填到堆顶再下沉
             final int lastIndex = --size;
             final Timer lastTimer = timers[lastIndex];
             timers[lastIndex] = null;
@@ -104,9 +123,11 @@ final class PriorityHeapTimerService implements TimerService
      */
     public void scheduleTimerForCorrelationId(final long correlationId, final long deadline)
     {
+        // 同一 id 重复调用是**改期**而非新增(集群语义如此), 故先查旁路索引
         final Timer existingTimer = timerByCorrelationId.get(correlationId);
         if (null != existingTimer)
         {
+            // 提前了上浮, 推迟了下沉, 一次调整即可维持堆序
             if (deadline < existingTimer.deadline)
             {
                 existingTimer.deadline = deadline;
@@ -124,6 +145,7 @@ final class PriorityHeapTimerService implements TimerService
 
             final int index = size++;
             final Timer timer;
+            // 优先从空闲池取: 定时器是高频增删对象, 复用避免持续的分配压力
             if (freeTimerCount > 0)
             {
                 final int freeIndex = --freeTimerCount;
@@ -156,6 +178,9 @@ final class PriorityHeapTimerService implements TimerService
         final Timer lastTimer = timers[lastIndex];
         timers[lastIndex] = null;
 
+        // 从堆**中间**删除: 末元素填到被删位置后, 既可能要下沉也可能要上浮(取决于它与
+        // 该位置父/子的大小关系). 故先 shiftDown, 元素没动再试 shiftUp ——
+        // 只做其一会破坏堆序, 这是中间删除比堆顶删除容易写错的地方
         if (lastIndex != removedTimer.index)
         {
             shiftDown(timers, lastIndex, removedTimer.index, lastTimer);

@@ -23,6 +23,16 @@ import org.agrona.MutableDirectBuffer;
 import org.agrona.concurrent.AgentInvoker;
 import org.agrona.concurrent.IdleStrategy;
 
+/**
+ * 服务容器<b>框架层</b>状态的快照写入端, 读取端是 {@link ServiceSnapshotLoader}.
+ * <p>
+ * 注意它写的只是容器自己需要还原的东西——当前的会话列表, 而<b>业务状态不在此处</b>:
+ * 那部分由使用方在 {@link ClusteredService#onTakeSnapshot} 里自行写入同一条 publication.
+ * 两者先后写进同一份快照流, 恢复时也分别由容器与服务各取所需.
+ * <p>
+ * 与共识模块侧的 {@code ConsensusModuleSnapshotTaker} 一样按 MTU 分定长/变长两条路径,
+ * 这里的变长源是 responseChannel 与 encodedPrincipal.
+ */
 final class ServiceSnapshotTaker extends SnapshotTaker
 {
     private final ExpandableArrayBuffer offerBuffer = new ExpandableArrayBuffer(1024);

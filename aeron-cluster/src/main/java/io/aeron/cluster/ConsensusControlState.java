@@ -22,6 +22,16 @@ import io.aeron.Subscription;
  * The state needed to allow control of the consensus module.
  * <p>
  * This is a record object being passed to external entities.
+ * <p>
+ * 换届完成后交给 {@link ConsensusModuleExtension} 的<b>状态快照</b>: 扩展据此知道本节点
+ * 在新任期里是什么角色、能往哪条流写、日志录制是哪一份.
+ * <p>
+ * 角色判定不靠单独的枚举字段, 而看 {@code logPublication} 是否为 null——
+ * <b>只有 leader 持有日志 Publication</b>, 这个不变量在整个共识模块里成立,
+ * 因此用它作判据比另存一个可能失配的角色字段更可靠（见 {@link #isLeader()}）.
+ * 对称地, follower 才持有 {@code leaderLogSubscription}.
+ * <p>
+ * 对象不可变且随每次换届重建, 扩展可以安全持有到下次 {@code onElectionComplete}.
  *
  * @see ConsensusModuleExtension
  */

@@ -22,6 +22,16 @@ import java.util.List;
 
 import static java.util.Collections.unmodifiableList;
 
+/**
+ * Immutable snapshot of the consensus module's in-memory state, captured for testing / diagnostics.
+ * <p>
+ * 共识模块内存状态的<b>不可变快照</b>(与磁盘快照不同,这是运行期把 {@code ConsensusModuleAgent} 的
+ * 关键字段拷出来的只读视图),供测试断言与诊断导出用。字段全 final、列表全 unmodifiable,导出后
+ * 与运行中状态解耦,不会被后续变更影响。
+ * <p>
+ * 涵盖恢复相关的核心状态:任期/日志录制 id、待 ack 位置、id 游标,以及三张随快照持久化的表——
+ * 定时器、会话、各服务的待发消息。排障时用它比对"内存态"与"磁盘快照态"是否一致。
+ */
 class ConsensusModuleStateExport
 {
     final long logRecordingId;

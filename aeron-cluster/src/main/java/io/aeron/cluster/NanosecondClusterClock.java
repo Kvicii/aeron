@@ -22,6 +22,15 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * A {@link ClusterClock} implemented by calling {@link HighResolutionClock#epochNanos()}.
+ * <p>
+ * 纳秒精度的集群时钟, 用于需要细粒度时间戳的场景.
+ * <p>
+ * 注意 {@code epochNanos()} 是<b>epoch 纳秒</b>（自 1970 起算的绝对时间）,
+ * 不是 {@code System.nanoTime()} 那种只能做差值的相对值——集群时间戳要跨节点跨重启有意义,
+ * 必须是绝对时间.
+ * <p>
+ * 选它之前掂量两点: 取纳秒时间的开销高于 {@code currentTimeMillis()}, 而这是每条消息都要付的;
+ * 且时间单位一经选定就<b>写进快照且全集群绑定</b>, 事后更换需要重建集群.
  */
 public class NanosecondClusterClock implements ClusterClock
 {

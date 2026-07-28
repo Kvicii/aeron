@@ -32,6 +32,21 @@ import java.util.Map;
 import static io.aeron.archive.client.AeronArchive.NULL_POSITION;
 import static io.aeron.archive.status.RecordingPos.NULL_RECORDING_ID;
 
+/**
+ * 把<b>存放在其他机器上</b>的快照（{@link RecordingLog#ENTRY_TYPE_STANDBY_SNAPSHOT} 条目）
+ * 复制到本地并登记进 recording log. 由 {@code NodeControl} 的
+ * {@code REPLICATE_STANDBY_SNAPSHOT} 开关触发（见 {@code ConsensusModuleAgent.checkNodeControlToggle}）,
+ * 属节点级运维动作, 不参与共识.
+ * <p>
+ * 与 {@link SnapshotReplication}（备份节点从源集群拉）的区别在<b>容错策略</b>:
+ * standby 快照可能分散在多台机器上, 因此按 endpoint 分组排序成候选队列,
+ * 一个 endpoint 拉失败就<b>换下一个重试</b>（异常被吞进 {@code errorsByEndpoint} 而非上抛）,
+ * 全部候选都失败才抛异常并带上每个 endpoint 的失败原因.
+ * <p>
+ * 复制完成后逐条 {@code appendSnapshot} 写进本地 recording log 并 force 落盘 ——
+ * <b>用的是本地新分配的 dstRecordingId, 其余元数据原样保留</b>, 与 SnapshotReplication 同理.
+ * 这一步之后本节点才真正"拥有"这份快照, 重启时能从它恢复.
+ */
 class StandbySnapshotReplicator implements AutoCloseable
 {
     private final int memberId;
@@ -96,6 +111,7 @@ class StandbySnapshotReplicator implements AutoCloseable
         return standbySnapshotReplicator;
     }
 
+    // 单个 poll 里走完"选候选 -> 建复制 -> 推进 -> 落账"的一轮
     int poll(final long nowNs)
     {
         int workCount = 0;
@@ -108,6 +124,7 @@ class StandbySnapshotReplicator implements AutoCloseable
             {
                 snapshotsToReplicate = computeSnapshotsToReplicate();
 
+                // null 表示压根没有 standby 快照可拉, 直接完成
                 if (null == snapshotsToReplicate)
                 {
                     isComplete = true;
@@ -115,6 +132,7 @@ class StandbySnapshotReplicator implements AutoCloseable
                 }
             }
 
+            // 空表示候选 endpoint 全试过且都失败, 带上每个的失败原因抛出
             if (snapshotsToReplicate.isEmpty())
             {
                 throw new ClusterException(
@@ -154,6 +172,8 @@ class StandbySnapshotReplicator implements AutoCloseable
         }
         catch (final ArchiveException | ClusterException ex)
         {
+            // 异常不上抛而是记账并清空: 下一轮 poll 便自动取下一个候选 endpoint ——
+            // 换源重试就靠这个手法
             errorsByEndpoint.put(currentSnapshotToReplicate.endpoint, ex.getMessage());
             CloseHelper.quietClose(recordingReplication);
             recordingReplication = null;
@@ -163,6 +183,8 @@ class StandbySnapshotReplicator implements AutoCloseable
         {
             for (int i = 0, n = currentSnapshotToReplicate.recordingLogEntries.size(); i < n; i++)
             {
+                // 用本地新分配的 dstRecordingId, 其余元数据原样保留 ——
+                // 否则条目会指向源集群的 id, 恢复时必然错位
                 final RecordingLog.Entry entry = currentSnapshotToReplicate.recordingLogEntries.get(i);
                 final long dstRecordingId = recordingReplication.completedDstRecordingId(entry.recordingId);
                 recordingLog.appendSnapshot(
@@ -275,6 +297,7 @@ class StandbySnapshotReplicator implements AutoCloseable
             memberId, "STANDBY_SNAPSHOT", controlUri, srcRecordingId, dstRecordingId, position, hasSynced);
     }
 
+    // 去重: 剔除本地已有(同 serviceId 且位置不更旧)的候选, 避免把已经拥有的快照又从对端拉一遍
     private Map<String, List<RecordingLog.Entry>> filterByExistingRecordingLogEntries(
         final Map<String, List<RecordingLog.Entry>> standbySnapshotsByEndpoint)
     {
@@ -282,10 +305,12 @@ class StandbySnapshotReplicator implements AutoCloseable
 
         for (final Map.Entry<String, List<RecordingLog.Entry>> entry : standbySnapshotsByEndpoint.entrySet())
         {
+            // 逆序遍历, 便于就地 remove(i) 不打乱尚未检查的前段下标
             for (int i = entry.getValue().size(); --i > -1;)
             {
                 final RecordingLog.Entry standbySnapshotEntry = entry.getValue().get(i);
                 final RecordingLog.Entry snapshotEntry = recordingLog.getLatestSnapshot(standbySnapshotEntry.serviceId);
+                // 本地这个服务已有位置不更旧的快照 → 无需再拉
                 if (null != snapshotEntry && standbySnapshotEntry.logPosition <= snapshotEntry.logPosition)
                 {
                     entry.getValue().remove(i);

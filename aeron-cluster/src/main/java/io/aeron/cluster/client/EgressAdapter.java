@@ -26,6 +26,13 @@ import static io.aeron.cluster.client.AeronCluster.SESSION_HEADER_LENGTH;
 
 /**
  * Adapter for dispatching egress messages from a cluster to a {@link EgressListener}.
+ * <p>
+ * 稳定运行期的 egress 分发器: 把集群回来的消息与事件解码后交给 {@link EgressListener},
+ * 与建连期的 {@link EgressPoller}（把应答存成字段供调用方读）分工不同.
+ * <p>
+ * 按 {@code clusterSessionId} 过滤: 同一条 egress 订阅上可能存在换主前后的多个流,
+ * 只有属于本会话的消息才分发, 其余静默丢弃.
+ * 需要背压能力（处理不过来时让消息留在流里）的场景改用 {@link ControlledEgressAdapter}.
  */
 public final class EgressAdapter implements FragmentHandler
 {
