@@ -28,6 +28,13 @@ import static io.aeron.command.ControlProtocolEvents.*;
  * For writing commands into the client conductor buffer.
  * <p>
  * <b>Note:</b> this class is not thread safe and is expecting to be called within {@link Aeron.Context#clientLock()}.
+ * <p>
+ * <b>客户端发往 driver 的命令编码器</b>: 把"建 publication""加 destination""关闭"等意图编码进
+ * CnC 文件的 <b>to-driver 环形缓冲</b>(多写单读). driver 的 conductor 线程在自己的 duty cycle 里消费它们.
+ * <p>
+ * 命令是<b>单向投递</b>的: 写进去就返回, 结果由 driver 经 to-clients 广播缓冲异步回来, 再由
+ * {@link ClientConductor} 按 correlationId 配对. 这条"命令走环形缓冲、数据走 log buffer"的分离,
+ * 正是 Aeron 控制面与数据面解耦的体现 —— 控制面再慢也不会挡住数据面。
  */
 public final class DriverProxy
 {

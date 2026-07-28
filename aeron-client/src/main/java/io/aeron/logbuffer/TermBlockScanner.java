@@ -24,6 +24,15 @@ import static org.agrona.BitUtil.align;
 
 /**
  * Scan a term buffer for a block of message fragments including padding. The block must include complete fragments.
+ * <p>
+ * <b>块读取</b>用的扫描器: 一次划出一段<b>只含完整帧</b>的连续区间, 供
+ * {@code blockPoll} 把整块交给消费者. 与逐帧的 {@link TermReader} 相比,
+ * 它把 N 次回调压成 1 次, 适合转发、录制这类"整段搬走即可、无需逐条解析"的场景——
+ * Archive 录制正是靠它做到零拷贝落盘.
+ * <p>
+ * 关键约束是<b>绝不切开帧</b>: 扫到超出 limit 就在上一个帧边界收住.
+ * padding 帧则<b>单独成块</b>（它标志 term 结束, 不能与数据混在同一块里）,
+ * 且只需其帧头有效, 长度可以超出 limit.
  */
 public final class TermBlockScanner
 {

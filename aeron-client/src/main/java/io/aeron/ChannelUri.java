@@ -43,6 +43,15 @@ import static java.util.Objects.requireNonNull;
  * </pre>
  * <p>
  * Multiple params with the same key are allowed, the last value specified takes precedence.
+ * <p>
+ * Aeron 里<b>一切寻址与配置都靠这一个字符串</b>: media 段决定传输方式(udp / ipc), 参数段决定端点、
+ * term 长度、MTU、可靠性、流控策略等. 例如 {@code aeron:udp?endpoint=host:port|term-length=64k}.
+ * <p>
+ * 两个前缀值得留意: {@code aeron-spy:} 表示"偷听本机发出的流"(见 SpySubscriptionLink),
+ * 解析时被剥成 prefix 单独保存, 后面的 {@code aeron:...} 照常解析.
+ * <p>
+ * 本类只做<b>解析与增删改查</b>, 不解释语义 —— 参数含义由各自的消费方(PublicationParams、UdpChannel、
+ * 流控/拥塞策略工厂)去理解. 这层分离让同一个 URI 模型能同时服务客户端、driver 与各扩展.
  *
  * @see ChannelUriStringBuilder
  */
@@ -367,6 +376,7 @@ public final class ChannelUri
      * @param uri to be parsed.
      * @return a new {@link ChannelUri} representing the URI string.
      */
+    // 手写状态机逐字符解析(MEDIA → PARAMS_KEY → PARAMS_VALUE), 不用正则: URI 解析在建流路径上, 要可预测且无回溯开销
     @SuppressWarnings("MethodLength")
     public static ChannelUri parse(final CharSequence uri)
     {
@@ -379,6 +389,7 @@ public final class ChannelUri
 
         int position = 0;
         final String prefix;
+        // aeron-spy: 前缀单独摘出来存 prefix, 剩下部分按普通 aeron: URI 解析
         if (startsWith(uri, 0, SPY_PREFIX))
         {
             prefix = SPY_QUALIFIER;

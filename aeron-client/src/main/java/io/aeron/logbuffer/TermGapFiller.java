@@ -23,6 +23,11 @@ import static io.aeron.protocol.HeaderFlyweight.HDR_TYPE_PAD;
 
 /**
  * Fills a gap in a term with a padding record.
+ * <p>
+ * <b>非可靠流的丢包处理</b>: 可靠流(reliable)丢包要发 NAK 请求重传, 而非可靠流选择<b>不重传</b> ——
+ * 直接把空洞写成 padding 帧, 让消费者跳过, 流继续向前. 宁可丢数据也不阻塞, 适合行情这类"新数据比旧数据重要"的场景.
+ * <p>
+ * 写入前会再确认该段确实为空(帧长仍为 0), 避免与正好到达的重传包相互覆盖.
  */
 public final class TermGapFiller
 {

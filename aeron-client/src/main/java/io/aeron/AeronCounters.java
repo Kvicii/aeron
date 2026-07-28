@@ -44,6 +44,13 @@ import static org.agrona.concurrent.status.CountersReader.metaDataOffset;
  *     <li>{@code 100 - 199}: for archive counters.</li>
  *     <li>{@code 200 - 299}: for cluster counters.</li>
  * </ul>
+ * <p>
+ * <b>全体计数器类型 id 的登记处</b>. Aeron 把大量运行时状态(流位置、录制进度、集群角色与提交位置、
+ * 选举状态…)以计数器形式发布在共享内存, 靠 typeId 区分种类、靠 key 区分实例.
+ * <p>
+ * 这套"状态即共享内存计数器"的做法是 Aeron 可观测性的<b>基石</b>: 外部进程无需与被观测方通信,
+ * mmap 进 CnC 文件就能读到一致的实时状态 —— {@code AeronStat}、集群 {@code ClusterTool}、
+ * ReplayMerge 的追赶目标, 用的都是同一套机制. 1000 以上的号段留给使用方自定义计数器.
  */
 public final class AeronCounters
 {

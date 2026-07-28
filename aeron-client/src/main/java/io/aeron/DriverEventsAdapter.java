@@ -26,6 +26,13 @@ import static io.aeron.command.ControlProtocolEvents.*;
 
 /**
  * Analogue of {@link DriverProxy} on the client side for dispatching driver events to the client conductor.
+ * <p>
+ * <b>{@link DriverProxy} 的反方向</b>: 消费 CnC 文件的 to-clients 广播缓冲, 把 driver 回的事件
+ * (publication/subscription 建好了、新 image 出现、流结束、超时、错误)解码后交 {@link ClientConductor} 处理.
+ * <p>
+ * 用<b>广播</b>而非队列: 一个 driver 对多个客户端进程, 每个客户端各自读同一份广播流,
+ * 靠 correlationId 与 clientId 认领属于自己的事件. 客户端跟不上进度就会被广播覆盖(判定为掉队并报错),
+ * 这也是为什么 conductor 必须被定期驱动.
  */
 class DriverEventsAdapter implements MessageHandler
 {

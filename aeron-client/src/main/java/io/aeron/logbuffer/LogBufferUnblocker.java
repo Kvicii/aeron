@@ -21,6 +21,10 @@ import static io.aeron.logbuffer.LogBufferDescriptor.*;
 
 /**
  * Provides the functionality to unblock a log at a given position.
+ * <p>
+ * {@link TermUnblocker} 的上层入口: 先定位卡住的位置落在哪个 term 分区, 再交给它改写 padding;
+ * 若卡点正好在 term 末尾, 则直接<b>推进到下一个 term</b>(轮转)而不是填洞.
+ * 由 DriverConductor 在检测到流长时间无进展时调用.
  */
 public final class LogBufferUnblocker
 {

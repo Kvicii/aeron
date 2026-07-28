@@ -47,6 +47,24 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
  * <p>
  * The (B)egin and (E)nd flags are used for message fragmentation. R is for reserved bit.
  * Both (B)egin and (E)nd flags are set for a message that does not span frames.
+ * <p>
+ * term 内的帧格式与<b>帧发布协议</b>. 后者是 Aeron 单写多读无锁的核心机制:
+ * <ul>
+ *     <li>写入方最后一步用 {@link #frameLengthOrdered}（store-release）写入帧长;</li>
+ *     <li>读取方用 {@link #frameLengthVolatile}（load-acquire）读帧长, <b>读到正数(&gt;0)即表示整帧已完整可见</b>（0=未写入, 负=写入中, 均判未就绪）.</li>
+ * </ul>
+ * 成立的前提有两条: term 区域在轮转时被预先清零（所以 0 可靠地表示"未写入"）,
+ * 以及 release/acquire 配对保证帧长可见时帧头与净荷必然也已可见.
+ * 于是消费者不需要锁、不需要额外屏障、也不需要与生产者有任何通信.
+ * <p>
+ * {@link #FRAME_ALIGNMENT} = 32 字节: 每帧起始都对齐到 32, 既让帧长字段落在单个缓存行内保证
+ * 原子读写, 也让扫描帧时的偏移计算能用位运算.
+ * <p>
+ * {@link #PADDING_FRAME_TYPE} 是特殊帧: term 尾部放不下整条消息时填充它,
+ * 消费者见之直接跳过整段并转入下一分区——由此保证一条消息永不跨 term 边界.
+ * <p>
+ * BEGIN/END 两个标志用于分片: 单帧消息两者皆置; 分片消息首帧只有 BEGIN、末帧只有 END、
+ * 中间帧都没有. 接收侧的 FragmentAssembler 据此重组.
  */
 public final class FrameDescriptor
 {
@@ -296,8 +314,11 @@ public final class FrameDescriptor
      */
     public static int frameLengthVolatile(final UnsafeBuffer buffer, final int termOffset)
     {
+        // load-acquire: 读到正数(>0)即整帧可见(与 frameLengthOrdered 配对); 0=未写入, 负=写入中
         int frameLength = buffer.getIntVolatile(termOffset);
 
+        // 帧长恒为小端存储, 大端机器需翻转 —— 线上格式与本机字节序解耦,
+        // 不同字节序的机器因此能读同一份 log buffer
         if (ByteOrder.nativeOrder() != LITTLE_ENDIAN)
         {
             frameLength = Integer.reverseBytes(frameLength);
@@ -321,6 +342,8 @@ public final class FrameDescriptor
             length = Integer.reverseBytes(frameLength);
         }
 
+        // store-release, **写入一帧的最后一步**: 此前的所有写(帧头、净荷)对读到此帧长的
+        // 线程必然可见 —— 整个发布协议的屏障就在这一行
         buffer.putIntRelease(termOffset, length);
     }
 

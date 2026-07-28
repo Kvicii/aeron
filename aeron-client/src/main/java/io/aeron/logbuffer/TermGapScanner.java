@@ -27,6 +27,13 @@ import static org.agrona.BitUtil.align;
  * high-water-mark. This can be used for detecting loss and generating a NAK message to the source.
  * <p>
  * <b>Note:</b> This class is threadsafe to be used across multiple threads.
+ * <p>
+ * <b>接收侧的丢包发现器</b>: 在"已重建到的位置(rebuild)"与"收到过的最高水位(hwm)"之间扫描,
+ * 找出中间没被填上的字节区间 —— 那就是丢失的包. 判据很简单: 帧长字段为 0 即该处从未被写入
+ * (term 轮转时预先清零, 所以 0 可靠地表示"空洞").
+ * <p>
+ * 扫描结果交给 {@code LossDetector} 决定何时发 NAK. 只找<b>最前面的那个洞</b>并返回其长度,
+ * 因为按序重传即可, 无需一次性列出所有空洞.
  */
 public final class TermGapScanner
 {

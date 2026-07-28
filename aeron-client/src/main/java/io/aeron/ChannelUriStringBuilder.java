@@ -26,6 +26,10 @@ import static org.agrona.SystemUtil.*;
 
 /**
  * Typesafe means of building a channel URI associated with a {@link Publication} or {@link Subscription}.
+ * <p>
+ * {@link ChannelUri} 的<b>类型安全构造侧</b>: 与其手拼容易写错的字符串, 不如逐项调 setter,
+ * 由本类负责校验取值范围与互斥组合(如 term 长度必须是 2 的幂、组播不能同时给 control),
+ * 最后 {@code build()} 出 URI. 参数名全部取自 {@link CommonContext} 的常量.
  *
  * @see Aeron#addPublication(String, int)
  * @see Aeron#addSubscription(String, int)

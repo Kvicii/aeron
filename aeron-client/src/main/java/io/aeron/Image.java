@@ -52,6 +52,22 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
  * It is an application's responsibility to {@link #poll} the {@link Image} for new messages.
  * <p>
  * <b>Note:</b>Images are not threadsafe and should not be shared between subscribers.
+ * <p>
+ * 接收端的<b>一条流</b>: 一个 {@link Subscription} 可能匹配到多个发布者,
+ * 每个（由 {@link #sessionId()} 标识）对应一个 Image. 与 driver 侧的
+ * {@code PublicationImage} 共享同一份 log buffer——driver 把包重建进去, 这里直接读出来.
+ * <p>
+ * <b>读取全程零拷贝</b>: {@code poll} 把 term buffer 的引用与偏移直接交给回调,
+ * 不做任何复制. 因此回调里的 buffer <b>只在回调期间有效</b>,
+ * 需要留存必须自行拷贝——这是使用 Aeron 最常见的坑.
+ * <p>
+ * {@code subscriberPosition} 是消费进度, 写进共享内存后 driver 据此推进流控窗口.
+ * 因此<b>不 poll 就等于不给流控让路</b>: 消费停滞会一路反压到发送端的应用线程.
+ * <p>
+ * 默认<b>不重组分片</b>: 回调收到的是帧而非完整消息. 需要完整消息就套一层
+ * {@link FragmentAssembler}（或 controlled 版本）.
+ * <p>
+ * 非线程安全, 每个 Image 只应由一个消费线程 poll.
  */
 public final class Image
 {
@@ -344,6 +360,7 @@ public final class Image
      * @see FragmentAssembler
      * @see ImageFragmentAssembler
      */
+    // 从当前消费位置起扫 term 并逐帧回调
     public int poll(final FragmentHandler fragmentHandler, final int fragmentLimit)
     {
         if (isClosed)
@@ -357,6 +374,7 @@ public final class Image
         int offset = initialOffset;
         final UnsafeBuffer termBuffer = activeTermBuffer(initialPosition);
         final int capacity = termBuffer.capacity();
+        // header 在整个 poll 期间**复用**, 每帧只改偏移, 因此热路径零分配
         final Header header = this.header;
         header.buffer(termBuffer);
 
@@ -367,12 +385,13 @@ public final class Image
                 final int frameLength = frameLengthVolatile(termBuffer, offset);
                 if (frameLength <= 0)
                 {
-                    break;
+                    break;  // 发布协议读侧: 0 = 还没写入, 负 = 正在写入, 都该停下
                 }
 
                 final int frameOffset = offset;
                 offset += BitUtil.align(frameLength, FRAME_ALIGNMENT);
 
+                // padding 只推进位置不回调 —— 它是 term 尾部的填充, 不是数据
                 if (!isPaddingFrame(termBuffer, frameOffset))
                 {
                     ++fragmentsRead;
@@ -388,6 +407,8 @@ public final class Image
         }
         finally
         {
+            // 放在 finally 里是刻意的: 即使某条消息的回调抛了异常,
+            // 已处理帧的进度也不丢失, 下次 poll 不会重复投递它们
             final long newPosition = initialPosition + (offset - initialOffset);
             if (newPosition > initialPosition && !isClosed)
             {

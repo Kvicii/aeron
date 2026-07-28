@@ -42,6 +42,16 @@ import static java.nio.file.StandardOpenOption.WRITE;
 
 /**
  * Takes a log file name and maps the file into memory and wraps it with {@link UnsafeBuffer}s as appropriate.
+ * <p>
+ * <b>把 driver 建好的 log 文件 mmap 进本进程</b>, 切成 3 个 term buffer + 1 段元数据的视图 ——
+ * 发布者与订阅者从此都直接读写这块内存, <b>数据不再经过 driver</b>(driver 只管建流与控制面).
+ * 这是 Aeron 零拷贝的落地点: 一次 mmap, 之后进程间共享同一份物理页.
+ * <p>
+ * 用 SPARSE 打开: 文件按需分配物理页, 于是可以放心用很大的 term 长度而不必预先占满磁盘.
+ * <p>
+ * 生命周期靠 <b>refCount + linger</b>: 同一条流的多个 Publication/Image 共享一份映射;
+ * 引用归零后不立刻 unmap, 而是 linger 一段再回收 —— 若此刻还有线程正在读这块内存, 直接 unmap 会 SIGSEGV
+ * (JVM 层面无法捕获), linger 给它们留出退出的时间窗.
  *
  * @see io.aeron.logbuffer.LogBufferDescriptor
  */

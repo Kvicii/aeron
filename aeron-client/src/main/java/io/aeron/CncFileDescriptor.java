@@ -29,6 +29,17 @@ import static org.agrona.BitUtil.*;
 /**
  * Description of the command and control file used between driver and clients.
  * <p>
+ * <b>CnC 文件是 driver 与客户端之间唯一的会合点</b>: 客户端启动时按 aeron 目录找到这个文件、mmap 进来,
+ * 之后所有交互都在这块共享内存里完成, <b>没有 socket、没有 RPC</b> ——
+ * <ul>
+ *     <li>to-driver 环形缓冲: 客户端下命令(建 publication/subscription 等);</li>
+ *     <li>to-clients 广播缓冲: driver 回事件(建好了、超时了、错误);</li>
+ *     <li>counters 元数据 + 值: 所有位置/统计计数器, 于是任何进程都能零成本读到运行时状态
+ *     (这正是 {@code AeronStat}、集群 commitPosition、RecordingPos 等能跨进程观测的原因);</li>
+ *     <li>error log: driver 的错误分发日志.</li>
+ * </ul>
+ * 头部的版本号与 liveness 超时是握手依据: 版本不符直接拒绝连接, 避免不同版本的内存布局互相踩踏.
+ * <p>
  * File Layout
  * <pre>
  *  +-----------------------------+

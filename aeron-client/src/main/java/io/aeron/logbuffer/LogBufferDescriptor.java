@@ -37,6 +37,27 @@ import static org.agrona.BitUtil.*;
  *  |        Log Meta Data       |
  *  +----------------------------+
  * </pre>
+ * <p>
+ * Aeron 数据面的<b>地基</b>: 定义了发送端与接收端共享的那个 mmap 文件的全部布局与换算规则.
+ * 发送端(Publication)、driver(Sender/PublicationImage)、接收端(Image)三方
+ * <b>不通过消息通信, 全靠按本类的规则读写同一块内存</b>来协同, 这是 Aeron 低延迟的根本.
+ * <p>
+ * <b>为什么是 3 个分区（脏轮转）</b>: 写 term N 时, N-1 正被消费者读, N+1（即 N-2）
+ * 在后台被清零. 于是轮转到下一个分区时它必然已经干净, 生产者<b>无需等待最慢的消费者读完</b>
+ * 就能继续写——只要不套圈. 两个分区不够（没有清零的余地）, 更多则浪费内存.
+ * <p>
+ * <b>rawTail 的打包</b>: 每个分区一个 8 字节尾指针, 高 32 位 termId + 低 32 位 term 内偏移
+ * （{@link #packTail}）. 打包进单个 long 的意义是<b>一次原子操作同时推进偏移并携带 termId</b>——
+ * 读取方一次 volatile 读拿到的两者必然自洽, 不会出现"新 termId 配旧偏移"的撕裂;
+ * 并发写入者用一次 getAndAdd 就能抢到空间, 偏移越界即说明该轮转了.
+ * <p>
+ * <b>位置数学</b>: term 长度被限定为 2 的幂（64KB~1GB）, 于是
+ * {@code position = (termId - initialTermId) << positionBitsToShift | termOffset},
+ * 乘除全部折成移位（{@link #computePosition}）. 流的全局位置因此是一个单调递增的 long,
+ * 跨 term 连续, 这是整个系统里位置比较、流控窗口、Archive 录制位置的统一坐标.
+ * <p>
+ * <b>元数据分区隔离</b>: 尾部元数据按缓存行切成几段, 生产者热写的 tail 与 activeTermCount
+ * 同消费者可见的 EOS/isConnected 分处不同缓存行, 避免双方互相打扰（伪共享）.
  */
 public final class LogBufferDescriptor
 {
@@ -44,6 +65,8 @@ public final class LogBufferDescriptor
 
     /**
      * The number of partitions the log is divided into.
+     * <p>
+     * 固定为 3, 构成"写一个 / 读一个 / 清一个"的脏轮转, 见类注释.
      */
     public static final int PARTITION_COUNT = 3;
 
@@ -775,11 +798,15 @@ public final class LogBufferDescriptor
      * @param initialTermId       the initial term id that this stream started on.
      * @return the absolute position in bytes.
      */
+    // 把 (termId, termOffset) 换算成流的全局绝对位置
     public static long computePosition(
         final int activeTermId, final int termOffset, final int positionBitsToShift, final int initialTermId)
     {
+        // 两个 int 相减再提升为 long: termId 长时间运行必然回绕成负数,
+        // 但补码下差值仍然正确, 故位置计算不受影响
         final long termCount = activeTermId - initialTermId; // copes with negative activeTermId on rollover
 
+        // term 长度必为 2 的幂, 乘法折成左移
         return (termCount << positionBitsToShift) + termOffset;
     }
 
@@ -880,11 +907,15 @@ public final class LogBufferDescriptor
      * @param termId         to be used in the default headers.
      * @return true if log was rotated.
      */
+    // 并发安全的 term 轮转, 供多写入者的 ConcurrentPublication 使用.
+    // 两步 CAS 都**不检查是否由我成功** —— 众多写入者只有一个赢, 但谁赢无所谓:
+    // 效果完全相同, 输的那些看到的是同一个新状态. 无锁设计里典型的"幂等竞争", 省去了互斥
     public static boolean rotateLog(final UnsafeBuffer metadataBuffer, final int termCount, final int termId)
     {
         final int nextTermId = termId + 1;
         final int nextTermCount = termCount + 1;
         final int nextIndex = indexByTermCount(nextTermCount);
+        // 减去 PARTITION_COUNT 正是脏轮转的体现: 下一分区当前应还持有三轮之前的 termId
         final int expectedTermId = nextTermId - PARTITION_COUNT;
 
         long rawTail;
@@ -893,11 +924,12 @@ public final class LogBufferDescriptor
             rawTail = rawTailVolatile(metadataBuffer, nextIndex);
             if (expectedTermId != termId(rawTail))
             {
-                break;
+                break;  // 不匹配说明别的线程已经轮转过了
             }
         }
         while (!casRawTail(metadataBuffer, nextIndex, rawTail, packTail(nextTermId, 0)));
 
+        // 第二步: 宣告轮转完成
         return casActiveTermCount(metadataBuffer, termCount, nextTermCount);
     }
 
@@ -936,6 +968,8 @@ public final class LogBufferDescriptor
     {
         final long tail = rawTail & 0xFFFF_FFFFL;
 
+        // 必须夹到 termLength: 并发写入者用 getAndAdd 抢空间时, 失败者的加法仍会把 tail
+        // 推过 term 末尾(超出部分只是被丢弃不再写入), 故偏移可能大于 term 长度
         return (int)Math.min(tail, termLength);
     }
 
@@ -959,6 +993,7 @@ public final class LogBufferDescriptor
      */
     public static long packTail(final int termId, final int termOffset)
     {
+        // 打包进单个 long: 一次原子读写即可同时获得/推进两者, 天然免除撕裂与额外同步
         return ((long)termId << 32) | termOffset;
     }
 

@@ -24,12 +24,18 @@ import java.util.Arrays;
 /**
  * An authenticator that works off a simple principal/credential pair constructed by a builder. It only supports simple
  * authentication, not challenge/response.
+ * <p>
+ * {@link Authenticator} 的<b>参考实现</b>: 凭 principal/凭证 静态配对做认证, 只支持"简单认证"、不做挑战应答.
+ * 用它读认证握手最直观 —— onConnectRequest 收到凭证先查表暂存, 待回程通道就绪后 onConnectedSession
+ * 才用 {@link SessionProxy} 拍板 authenticate(principal) 或 reject; 两个 onChallenge* 直接抛异常(不支持挑战).
  */
 public final class SimpleAuthenticator implements Authenticator
 {
+    // 配置期建好的静态查找表: 凭证 → principal. onConnectRequest 用它校验客户端凭证
     private final Object2ObjectHashMap<Credentials, Principal> principalsByCredentialsMap =
         new Object2ObjectHashMap<>();
 
+    // 已校验通过、待"做决定"阶段发出的 principal 暂存区: 认证 sessionId → principal
     private final Long2ObjectHashMap<Principal> authenticatedSessionIdToPrincipalMap = new Long2ObjectHashMap<>();
 
     private SimpleAuthenticator(final Builder builder)
@@ -45,6 +51,7 @@ public final class SimpleAuthenticator implements Authenticator
      */
     public void onConnectRequest(final long sessionId, final byte[] encodedCredentials, final long nowMs)
     {
+        // 凭证随 ConnectRequest 先到: 此刻回程通道未必连通, 只校验+暂存, 不回话(回话在 onConnectedSession)
         final Principal principal = principalsByCredentialsMap.get(new Credentials(encodedCredentials));
 
         if (null != principal && principal.credentialsMatch(encodedCredentials))
@@ -58,7 +65,7 @@ public final class SimpleAuthenticator implements Authenticator
      */
     public void onChallengeResponse(final long sessionId, final byte[] encodedCredentials, final long nowMs)
     {
-        throw new UnsupportedOperationException();
+        throw new UnsupportedOperationException();  // 简单认证不走挑战应答
     }
 
     /**
@@ -66,12 +73,13 @@ public final class SimpleAuthenticator implements Authenticator
      */
     public void onConnectedSession(final SessionProxy sessionProxy, final long nowMs)
     {
+        // "做决定"阶段: 通道就绪后被状态机反复调. 命中暂存 principal 就认证通过, 否则拒绝
         final long sessionId = sessionProxy.sessionId();
         final Principal principal = authenticatedSessionIdToPrincipalMap.get(sessionId);
 
         if (null != principal)
         {
-            if (sessionProxy.authenticate(principal.encodedPrincipal))
+            if (sessionProxy.authenticate(principal.encodedPrincipal))  // 成功发出才清暂存, 失败下轮重发
             {
                 authenticatedSessionIdToPrincipalMap.remove(sessionId);
             }
@@ -87,7 +95,7 @@ public final class SimpleAuthenticator implements Authenticator
      */
     public void onChallengedSession(final SessionProxy sessionProxy, final long nowMs)
     {
-        throw new UnsupportedOperationException();
+        throw new UnsupportedOperationException();  // 简单认证不走挑战应答
     }
 
     /**

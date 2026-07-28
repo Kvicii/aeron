@@ -24,6 +24,14 @@ import static io.aeron.protocol.HeaderFlyweight.HDR_TYPE_PAD;
 
 /**
  * Unblocks a term buffer if a publisher has died leaving the log with a partial log entry.
+ * <p>
+ * <b>卡流恢复机制</b>. 发布协议是"先占空间再写内容": 生产者若在这两步之间<b>崩溃或被杀</b>,
+ * term 里就留下一段永远写不完的空洞 —— 帧长字段停在 0(未写)或负数(写入中), 消费者读到它就停住,
+ * 而生产者已经不在了, 整条流<b>永久卡死</b>.
+ * <p>
+ * DriverConductor 发现某流的消费位置长时间不动(超过 unblock 超时)就来调本类: 把那段空洞
+ * <b>改写成 padding 帧</b>(帧长置为该段长度、类型为 PADDING), 于是消费者能跳过它继续往下读.
+ * 返回的 {@code Status} 区分"确实解锁了"与"其实还有在途写入不该动", 避免误伤仍活着的慢生产者.
  */
 public final class TermUnblocker
 {

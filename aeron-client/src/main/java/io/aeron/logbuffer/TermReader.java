@@ -24,6 +24,12 @@ import static io.aeron.protocol.DataHeaderFlyweight.HEADER_LENGTH;
 
 /**
  * Utility functions for reading a term within a log buffer.
+ * <p>
+ * term 读取的独立实现, 与 {@link io.aeron.Image#poll} 逻辑同构（跳 padding、遇未就绪帧即停、
+ * finally 里更新位置以免异常丢进度）, 供不持有 Image 的场景直接读 term 使用.
+ * <p>
+ * 返回值把"读了几个 fragment"与"读到什么位置"<b>打包进一个 long</b>, 避免热路径分配——
+ * 与 {@link TermScanner} 同一手法.
  */
 public final class TermReader
 {

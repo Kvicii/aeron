@@ -32,6 +32,14 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
  * When the buffer is filled with message data, use {@link #commit()} to make it available to subscribers.
  * <p>
  * If the claimed space is no longer required it can be aborted by calling {@link #abort()}.
+ * <p>
+ * <b>真正零拷贝的发送方式</b>: 普通 {@code offer} 要把用户缓冲的内容<b>拷进</b> term buffer,
+ * 而 {@code tryClaim} 直接把 term 里的一段<b>暴露</b>给用户, 应用把消息<b>原地构造</b>在里面(常配合 SBE 编码器),
+ * 全程一次内存拷贝都没有.
+ * <p>
+ * 代价是必须成对收尾: {@link #commit()} 写入真实帧长使其对消费者可见, {@link #abort()} 则写成 padding 帧
+ * 让消费者跳过. <b>两者都不调就是卡流</b> —— 那段空间永远停在"写入中", 只能等 driver 的 unblock 机制来救
+ * (见 {@link TermUnblocker}). 所以 tryClaim 后的逻辑通常包在 try/finally 里.
  *
  * @see io.aeron.Publication#tryClaim(int, BufferClaim)
  */

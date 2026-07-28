@@ -37,6 +37,17 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
  * is true.
  * <p>
  * Similar in concept to {@link StringBuilder}.
+ * <p>
+ * <b>分片消息的重组缓冲</b>: 超过 MTU 的消息在发送侧被切成多帧(BEGIN…END), 接收侧由
+ * {@code FragmentAssembler} 用本类按序拼回完整消息, 拼完一次性交给用户回调.
+ * <p>
+ * 两处设计值得注意:
+ * <ul>
+ *     <li><b>可复用、只增不缩</b>: 一个流一个 builder, {@code reset} 只把 limit 归零而不释放内存,
+ *     容量涨到该流的最大消息尺寸后就不再分配 —— 稳态零 GC;</li>
+ *     <li><b>{@code nextTermOffset} 做连续性校验</b>: 记住下一片<b>应该</b>出现的 term 偏移,
+ *     对不上说明中间丢片或流被切换过, 整条半成品消息丢弃重来, 绝不把错位的字节拼进去.</li>
+ * </ul>
  */
 public final class BufferBuilder
 {

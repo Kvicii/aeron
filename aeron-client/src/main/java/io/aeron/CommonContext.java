@@ -84,6 +84,13 @@ import static java.nio.file.StandardOpenOption.WRITE;
  * <ul>
  * <li><code>aeron.dir</code>: Use value as directory name for Aeron buffers and status.</li>
  * </ul>
+ * <p>
+ * <b>driver 与客户端共用的配置基类</b>, 也是所有 channel URI <b>参数名常量的集中定义处</b>
+ * ({@code endpoint}/{@code interface}/{@code term-length}/{@code mtu}/{@code control} …) ——
+ * 客户端拼 URI 与 driver 解析 URI 引用的是同一批常量, 从源头杜绝两侧拼写不一致.
+ * <p>
+ * 另一职责是<b>定位 aeron 目录</b>并判断里面的 driver 是否还活着: 通过 CnC 文件头的
+ * liveness 时间戳判定, 于是新进程能识别"目录里是残留的死 driver"而安全清理.
  */
 public class CommonContext implements Cloneable
 {

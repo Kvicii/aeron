@@ -29,6 +29,13 @@ import static org.agrona.BitUtil.CACHE_LINE_LENGTH;
  * <a target="_blank"
  *    href="https://github.com/aeron-io/aeron/wiki/Transport-Protocol-Specification#data-frame">Data Frame</a>
  * wiki page.
+ * <p>
+ * <b>数据帧的线上格式</b>(32 字节头 + 净荷), 也是写进 term buffer 的格式 —— 收到的字节几乎原样落盘/落内存,
+ * 这正是零拷贝的基础. 头里的 {@code termId + termOffset} 就是这帧数据在流中的绝对坐标,
+ * 接收侧据此把乱序到达的包<b>幂等地</b>放回正确位置(见 {@code TermRebuilder}).
+ * <p>
+ * flags 三位很关键: BEGIN/END 标记分片边界(两者都置=未分片的完整消息),
+ * EOS 表示流正常结束. <b>帧长为 0 的 32 字节头是心跳</b>, 用来在没有数据时维持连接活性与位置同步.
  */
 public class DataHeaderFlyweight extends HeaderFlyweight
 {

@@ -44,6 +44,26 @@ import static org.agrona.BitUtil.align;
  * <b>Note:</b> All methods are threadsafe except offer and tryClaim for the subclass
  * {@link ExclusivePublication}. In the case of {@link ConcurrentPublication} all methods are threadsafe.
  *
+ * <p>
+ * 发送端 API 的抽象基类, 是整条 transport 写路径的<b>起点</b>.
+ * 本类只提供元数据、位置查询与公共校验, 真正的写入由两个子类实现:
+ * {@link ConcurrentPublication}（多线程共享, 用 CAS 抢 term 空间）与
+ * {@link ExclusivePublication}（单线程独占, 无 CAS 因而更快）.
+ * <p>
+ * <b>关键认知: Publication 不发送任何数据.</b> 它只是把消息写进与 driver 共享的
+ * log buffer（mmap 文件）, 真正把字节送上网络的是 driver 的 Sender 线程.
+ * 因此 offer 返回成功只表示"已写入共享内存", 不表示"已送达".
+ * 这个解耦正是 Aeron 发送侧延迟极低的原因——应用线程从不碰 socket.
+ * <p>
+ * offer 全部<b>非阻塞</b>, 返回值要么是写入后的新流位置（正数）,
+ * 要么是五个负数错误码之一. 调用方必须自行处理背压（重试、丢弃或降级）,
+ * 库不会替你阻塞或缓冲.
+ * <p>
+ * 几个构造期算好的常量决定了写入行为的边界: {@code maxPayloadLength}
+ * 是单帧净荷上限（MTU 减去帧头）, 超过它的消息会被<b>分片</b>;
+ * {@code maxMessageLength} 是单条消息上限（term 长度的 1/8）;
+ * {@code maxPossiblePosition} = termLength × 2^31, 到顶后流即报废, 需重建.
+ *
  * @see ConcurrentPublication
  * @see ExclusivePublication
  * @see Aeron#addPublication(String, int)
@@ -53,17 +73,29 @@ public abstract class Publication implements AutoCloseable
 {
     /**
      * The publication is not connected to a subscriber, this can be an intermittent state as subscribers come and go.
+     * <p>
+     * 尚无订阅者. 这是<b>正常且可能反复出现</b>的状态（订阅者随时上下线）, 不是错误.
+     * 与 BACK_PRESSURED 的区别: 那个是"有人收但收不过来", 这个是"根本没人收".
+     * 二者都靠 log 元数据里的 isConnected 标志区分（见 {@link #backPressureStatus}）.
      */
     public static final long NOT_CONNECTED = -1;
 
     /**
      * The offer failed due to back pressure from the subscribers preventing further transmission.
+     * <p>
+     * 背压: 已写入的位置触到了 {@code positionLimit}——最慢的那个订阅者还没消费到足够靠前的位置,
+     * 再写就会覆盖它尚未读取的数据. 这是 Aeron 的流控在<b>发送端应用线程</b>上的直接体现.
+     * 调用方应重试或降级, 忙等重试前最好 idle 一下.
      */
     public static final long BACK_PRESSURED = -2;
 
     /**
      * The offer failed due to an administration action and should be retried.
      * The action is an operation such as log rotation which is likely to have succeeded by the next retry attempt.
+     * <p>
+     * 撞上了管理动作, <b>重试即可</b>——最常见的是 term 轮转正在进行.
+     * 轮转由某个写入者触发, 期间其他写入者会短暂拿到此码, 下一次尝试通常就成功了.
+     * 不该把它当失败处理.
      */
     public static final long ADMIN_ACTION = -3;
 
@@ -371,6 +403,8 @@ public abstract class Publication implements AutoCloseable
             return CLOSED;
         }
 
+        // 一次 volatile 读同时拿到 termId(高 32 位)与偏移(低 32 位), 不会读到
+        // "新 termId 配旧偏移"的撕裂组合 —— 这正是把两者打包进单个 long 的理由
         final long rawTail = rawTailVolatile(logMetaDataBuffer);
         final int termOffset = termOffset(rawTail, termBufferLength);
 
@@ -668,13 +702,17 @@ public abstract class Publication implements AutoCloseable
         return logBuffers;
     }
 
+    // 写入失败时判定该返回哪个错误码
     final long backPressureStatus(final long currentPosition, final int messageLength)
     {
+        // 先查最大位置: 那是不可恢复的, 必须重建 Publication
         if ((currentPosition + align(messageLength + HEADER_LENGTH, FRAME_ALIGNMENT)) >= maxPossiblePosition)
         {
             return MAX_POSITION_EXCEEDED;
         }
 
+        // isConnected 由 driver 写在 log 元数据里, 客户端只读 —— 发送端因此无需任何通信
+        // 就能分辨"有订阅者但满了"与"根本没人收"
         if (LogBufferDescriptor.isConnected(logMetaDataBuffer))
         {
             return BACK_PRESSURED;

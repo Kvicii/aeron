@@ -27,6 +27,25 @@ import static org.agrona.BitUtil.align;
  * Scans a term buffer for an availability range of message fragments.
  * <p>
  * This can be used to concurrently read a term buffer which is being appended to.
+ * <p>
+ * <b>发送侧</b>的扫描器: driver 的 {@code NetworkPublication} 用它从 term 里
+ * 找出"从某偏移起有多少字节可以连续发出", 然后一次性写进 socket.
+ * <p>
+ * 三个终止条件构成了它的全部语义:
+ * <ul>
+ *     <li><b>遇到帧长 ≤ 0</b>: 后面要么还没写入（0）, 要么正在写入（负, 见 HeaderWriter）——
+ *     扫描到此为止, 只发已完整的部分;</li>
+ *     <li><b>遇到 padding 帧</b>: 说明 term 到头了, 把 padding 长度单独返回,
+ *     调用方发完可用数据后据此把位置直接推到 term 末尾, 不必真的发送填充字节;</li>
+ *     <li><b>超过 maxLength</b>（通常是 MTU）: 回退到上一个完整帧的边界——
+ *     <b>绝不切开一个帧</b>, 因为每个 UDP 包必须包含完整的帧.</li>
+ * </ul>
+ * <p>
+ * 返回值把 available 与 padding 两个 int <b>打包进一个 long</b>（{@link #pack}）,
+ * 纯粹是为了避免在热路径上分配返回对象——这是 Aeron 里反复出现的手法.
+ * <p>
+ * available 为<b>负数</b>是一个特殊约定: 表示单个帧本身就超过了 maxLength.
+ * 调用方据此知道"有数据但这一轮发不了", 与"没有数据"（0）区分开.
  */
 public final class TermScanner
 {

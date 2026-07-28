@@ -65,6 +65,34 @@ import static org.agrona.concurrent.status.CountersReader.RECORD_ALLOCATED;
 /**
  * Client conductor receives responses and notifications from Media Driver and acts on them in addition to forwarding
  * commands from the Client API to the Media Driver conductor.
+ * <p>
+ * 客户端的<b>控制面</b>, 与 driver 侧的 {@code DriverConductor} 隔着 CnC 文件的两个 ring buffer 对话:
+ * 命令经 {@code DriverProxy} 写过去, 回执与通知经 {@code DriverEventsAdapter} 读回来.
+ * 与它同构的分工在客户端也成立——{@link Publication}/{@link Subscription} 的收发走共享内存不经此处,
+ * 这里只处理<b>建立、销毁与通知</b>.
+ * <p>
+ * <b>为什么需要一把锁</b>: 用户可以在任意线程调用 {@code addPublication} 之类的 API,
+ * 而 conductor 自己也在后台线程跑 duty cycle, 两者都会碰资源表, 因此用 {@code clientLock} 串行化.
+ * 这是 Aeron 里少见的用锁之处——因为它在冷路径上, 与数据面的无锁设计并不矛盾.
+ * {@code doWork} 用 {@code tryLock} 而非 {@code lock}: 拿不到就本轮跳过,
+ * 绝不阻塞后台线程去等一个正在建资源的用户线程.
+ * <p>
+ * <b>同步 API 建立在异步协议之上</b>: {@code addPublication} 对用户是阻塞的, 实现却是
+ * "发命令 → {@link #awaitResponse} 循环 service 直到看见对应 correlationId 的回执".
+ * 因此等待期间它仍在处理其他事件（包括别的资源的回执与镜像通知）, 不会因为等自己的回执而卡住整个客户端.
+ * <p>
+ * <b>三类超时</b>各司其职, 别混:
+ * <ul>
+ *     <li>{@code driverTimeout}: driver 的心跳戳多久没更新即判定 driver 已死;</li>
+ *     <li>{@code keepAliveInterval}: 本客户端多久向 driver 报一次活, 停了会被 driver 回收资源;</li>
+ *     <li>{@code interServiceTimeout}: 两次 duty cycle 之间隔太久 —— 说明用户线程卡在回调里,
+ *     或 conductor 被饿死. 这种情况下客户端与 driver 的状态可能已经不一致, 故直接终止客户端.</li>
+ * </ul>
+ * <p>
+ * {@code isInCallback} 防重入: 用户回调里再调 Aeron API 会破坏资源表的一致性, 直接抛异常拒绝.
+ * <p>
+ * log buffer 关闭后先进 {@code lingeringLogBuffers} 停留一段时间才 unmap ——
+ * 用户可能还持有指向那块内存的 buffer 引用, 立即 unmap 会导致 JVM 崩溃而非异常.
  */
 final class ClientConductor implements Agent
 {
@@ -81,6 +109,7 @@ final class ClientConductor implements Agent
     private long timeOfLastKeepAliveNs;
     private long timeOfLastServiceNs;
     private boolean isClosed;
+    // 正在执行用户回调的标志, 用于拒绝回调内的重入调用(锁是可重入的, 拦不住这种情况).
     private boolean isInCallback;
     private boolean isTerminating;
     private RegistrationException driverException;
@@ -93,7 +122,9 @@ final class ClientConductor implements Agent
     private final IdleStrategy awaitingIdleStrategy;
     private final DriverEventsAdapter driverEventsAdapter;
     private final LogBuffersFactory logBuffersFactory;
+    // 按 registrationId 索引的 log buffer, 带引用计数: 同一条流的多个 Publication 共享一份映射.
     private final Long2ObjectHashMap<LogBuffers> logBuffersByIdMap = new Long2ObjectHashMap<>();
+    // 已关闭但尚未 unmap 的 log buffer, 到期后由 checkLingeringResources 真正释放.
     private final ArrayList<LogBuffers> lingeringLogBuffers = new ArrayList<>();
     final Long2ObjectHashMap<Object> resourceByRegIdMap = new Long2ObjectHashMap<>();
     private final Long2ObjectHashMap<RegistrationException> asyncExceptionByRegIdMap = new Long2ObjectHashMap<>();
@@ -220,10 +251,13 @@ final class ClientConductor implements Agent
         }
     }
 
+    // 后台 duty cycle
     public int doWork()
     {
         int workCount = 0;
 
+        // tryLock 而非 lock: 锁被用户线程持有时它自己会调 service() 推进事件,
+        // 这里没必要排队等 —— 返回 0 让空闲策略退避即可
         if (clientLock.tryLock())
         {
             try
@@ -1757,6 +1791,8 @@ final class ClientConductor implements Agent
         return logBuffers;
     }
 
+    // conductor 的实际工作: 查超时 + 收 driver 事件.
+    // 后台 doWork 与用户线程的 awaitResponse 都经这里, correlationId 用于区分二者
     private int service(final long correlationId)
     {
         int workCount = 0;
@@ -1777,6 +1813,7 @@ final class ClientConductor implements Agent
         }
         catch (final Exception ex)
         {
+            // 适配器失效说明 CnC 文件已不可用, 无论哪种来源都必须终止客户端
             if (driverEventsAdapter.isInvalid())
             {
                 terminateConductor();
@@ -1787,6 +1824,8 @@ final class ClientConductor implements Agent
                 }
             }
 
+            // 用户 API 调用: 异常直接上抛, 让 addPublication 之类能报错返回;
+            // 后台调用则只能记录 —— 没有调用栈可抛
             if (isClientApiCall(correlationId))
             {
                 throw ex;
@@ -1804,6 +1843,7 @@ final class ClientConductor implements Agent
         forceCloseResources();
     }
 
+    // 把异步的命令-回执协议包装成同步调用: 循环 service() 直到收到该 correlationId 的回执或超时
     private void awaitResponse(final long correlationId)
     {
         final long nowNs = nanoClock.nanoTime();
@@ -1819,9 +1859,12 @@ final class ClientConductor implements Agent
             }
             else
             {
+                // driver 与客户端同线程时**不能** idle, 必须主动驱动 driver, 否则双方互等成死锁
                 driverAgentInvoker.invoke();
             }
 
+            // 调用方已持有 clientLock, 后台 doWork 此刻会 tryLock 失败而空转,
+            // 事件推进完全由本循环承担; 期间照常处理**其他**事件, 不会阻塞别的资源的进展
             service(correlationId);
 
             if (driverEventsAdapter.receivedCorrelationId() == correlationId)
@@ -1865,8 +1908,11 @@ final class ClientConductor implements Agent
         return workCount;
     }
 
+    // 自检: 两次 duty cycle 的间隔是否超过 interServiceTimeout
     private void checkServiceInterval(final long nowNs)
     {
+        // 超了说明 conductor 长时间没被调度(通常是用户在回调里阻塞了). 此时很可能已错过
+        // driver 的心跳与事件, 状态不再一致 —— 继续跑只会产生难以诊断的错误, 故直接终止
         if ((timeOfLastServiceNs + interServiceTimeoutNs) - nowNs < 0)
         {
             terminateConductor();
@@ -1877,6 +1923,7 @@ final class ClientConductor implements Agent
         }
     }
 
+    // 双向保活: 既查 driver 是否还活着(读它写的心跳戳), 也向 driver 报本客户端还活着
     private int checkLiveness(final long nowNs)
     {
         if ((timeOfLastKeepAliveNs + keepAliveIntervalNs) - nowNs < 0)
@@ -1884,10 +1931,12 @@ final class ClientConductor implements Agent
             final long nowMs = epochClock.time();
             final long lastKeepAliveMs = driverProxy.timeOfLastDriverKeepaliveMs();
 
+            // driver 超时无法恢复: 共享内存里的资源已不再被维护, 只能终止客户端
             if (nowMs > (lastKeepAliveMs + driverTimeoutMs))
             {
                 terminateConductor();
 
+                // 区分两种情形以给出准确诊断: NULL 是 driver 已正常关闭, 陈旧戳是它卡死或崩溃
                 if (Aeron.NULL_VALUE == lastKeepAliveMs)
                 {
                     throw new DriverTimeoutException(
@@ -1943,6 +1992,7 @@ final class ClientConductor implements Agent
         return 0;
     }
 
+    // 到期的 log buffer 真正 unmap
     private int checkLingeringResources(final long nowNs)
     {
         int workCount = 0;
@@ -1950,6 +2000,9 @@ final class ClientConductor implements Agent
         for (int lastIndex = lingeringLogBuffers.size() - 1, i = lastIndex; i >= 0; i--)
         {
             final LogBuffers logBuffers = lingeringLogBuffers.get(i);
+            // 之所以要 linger 而非关闭时立即 unmap: 用户可能还持有指向该 mmap 区域的
+            // DirectBuffer(如 poll 回调里拿到的引用被留存), 立即 unmap 会让后续访问触发
+            // **SIGSEGV 直接杀死 JVM** 而非抛个能捕获的异常. 拿一点内存换崩溃安全
             if (logBuffers.lingerDeadlineNs() - nowNs < 0)
             {
                 ArrayListUtil.fastUnorderedRemove(lingeringLogBuffers, i, lastIndex--);

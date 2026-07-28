@@ -29,6 +29,16 @@ import static io.aeron.logbuffer.LogBufferDescriptor.computePosition;
 
 /**
  * Represents the header of the data frame for accessing metadata fields.
+ * <p>
+ * 数据帧头的<b>只读视图</b>, 交给 {@link FragmentHandler} 回调用于读取 termId、位置、flags 等.
+ * <p>
+ * 本对象在整个 poll 期间<b>反复复用</b>: 每帧只改 {@code offset}, 不新建对象.
+ * 因此与 buffer 一样, 它<b>只在回调期间有效</b>, 不可留存到回调之外.
+ * <p>
+ * {@code fragmentedFrameLength} 服务于分片重组: 有值时 {@link #position()} 会跨过<b>整条</b>
+ * 分片消息而非单个帧, 使重组器把消息交给业务时给出的位置是消息末尾, 而不是最后一个分片的头.
+ * <p>
+ * {@code context} 是留给调用方的透传槽（如 Image 把自己放进去）, 让回调能反查来源.
  */
 public final class Header
 {

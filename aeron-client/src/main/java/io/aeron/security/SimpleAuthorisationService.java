@@ -27,6 +27,13 @@ import java.util.Set;
 /**
  * Authorisation service that supports setting general and per-principal rules as well as scoping to protocol, action,
  * and type. Uses a fluent API to add authorisation rules.
+ * <p>
+ * <b>授权</b>(与认证分工不同): 认证解决"你是谁"(得到 principal), 授权解决"这个 principal 能做什么".
+ * 每条控制请求到达 Archive / Cluster 时都会问一次本服务 —— 按 (协议, 动作类型, principal) 判定放行与否,
+ * 于是可以做到"某个身份只能查询不能截断录制"这类细粒度管控.
+ * <p>
+ * 规则支持通配与逐 principal 覆盖, 未命中时落到默认策略. 参考实现足够简单,
+ * 生产环境通常自己实现 {@link AuthorisationService} 接到既有的权限系统上.
  */
 public final class SimpleAuthorisationService implements AuthorisationService
 {

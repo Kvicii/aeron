@@ -99,6 +99,19 @@ abstract class SubscriptionFields extends SubscriptionLhsPadding
  * @see Aeron#addSubscription(String, int)
  * @see Aeron#addSubscription(String, int, AvailableImageHandler, UnavailableImageHandler)
  */
+/**
+ * 接收端 API 的入口. 一个 Subscription 聚合了同 (channel, streamId) 上<b>所有发布者</b>的流,
+ * 每个发布者对应一个 {@link Image}; {@code poll} 只是依次 poll 这些 Image 的薄封装.
+ * <p>
+ * Image 会随发布者上下线而动态增删（经 availableImageHandler / unavailableImageHandler 通知）,
+ * 因此 {@code images} 数组是<b>写时复制</b>的: conductor 线程整体替换引用,
+ * poll 线程取一次本地引用后安全遍历, 无需加锁.
+ * <p>
+ * {@code poll} 用 <b>round-robin 起点轮转</b>遍历各 Image（与 driver 的 Sender 同一手法）:
+ * 若每次都从 0 开始, fragmentLimit 会被靠前的流吃光, 靠后的发布者可能长期得不到消费.
+ * <p>
+ * 热字段与 padding 的用意同其他热点类——避免与相邻对象伪共享.
+ */
 public final class Subscription extends SubscriptionFields implements AutoCloseable
 {
     byte p064, p065, p066, p067, p068, p069, p070, p071, p072, p073, p074, p075, p076, p077, p078, p079;

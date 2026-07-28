@@ -72,6 +72,18 @@ import static org.agrona.SystemUtil.getProperty;
  * <b>Note:</b> If {@link Aeron.Context#errorHandler(ErrorHandler)} is not set and a {@link DriverTimeoutException}
  * occurs then the process will face the wrath of {@link System#exit(int)}.
  * See {@link Aeron.Configuration#DEFAULT_ERROR_HANDLER}.
+ * <p>
+ * <b>客户端总入口</b>. 它<b>不是</b>数据通路的一部分 —— 数据由 {@link Publication}/{@link Subscription}
+ * 直接读写共享内存的 log buffer, Aeron 对象只负责<b>控制面</b>: 经 CnC 文件的 to-driver 环形缓冲
+ * 向 media driver 下命令(建流、加destination、关闭), 再由 {@link ClientConductor} 消费 driver 回的事件.
+ * <p>
+ * 因此有两组风格的 API:
+ * <ul>
+ *     <li>{@code addPublication}/{@code addSubscription} —— <b>同步</b>: 内部自旋等 driver 回执, 拿到就能用;</li>
+ *     <li>{@code asyncAddPublication} 系列 —— <b>异步</b>: 只登记并返回 registrationId, 之后自己轮询领取.
+ *     不阻塞对单线程事件循环(如集群共识线程)至关重要 —— 那里绝不能停下来等 driver.</li>
+ * </ul>
+ * 一个进程对一个 driver 只需一个 Aeron 实例, 它是线程安全的(内部靠 clientLock 串行化控制面调用).
  */
 @Versioned
 public final class Aeron implements AutoCloseable

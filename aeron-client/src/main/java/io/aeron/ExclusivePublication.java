@@ -107,6 +107,28 @@ abstract class ExclusivePublicationValues extends ExclusivePublicationLhsPadding
  * <p>
  * <b>Note:</b> Instances are NOT threadsafe for offer and tryClaim methods but are for the others.
  *
+ * <p>
+ * <b>单写入者</b>版本的发送端, 吞吐高于并发版的关键在于:
+ * term 的写入位置（{@code termOffset} / {@code termId} / {@code activePartitionIndex} /
+ * {@code termBeginPosition}）作为<b>普通实例字段</b>缓存在本对象里, 推进时直接自增,
+ * 完全不需要 CAS —— 而 {@link ConcurrentPublication} 每次写入都必须 CAS 抢占 term 空间.
+ * 代价是调用方必须保证 offer/tryClaim 只被单线程调用, 否则位置会错乱且无任何报错.
+ * <p>
+ * 这些热字段被前后各 64 字节的 padding 包围（{@code ExclusivePublicationLhsPadding} 与本类尾部的
+ * p064..p127）以独占缓存行, 避免与相邻对象伪共享.
+ * <p>
+ * 写入路径三步:
+ * <ol>
+ *     <li>与 {@code positionLimit} 比较, 超限即返回背压码, <b>不做任何写入</b>;</li>
+ *     <li>按长度分流——不超过 {@code maxPayloadLength} 走单帧, 否则<b>分片</b>成多个帧,
+ *     首帧带 BEGIN 标志、末帧带 END, 由接收侧重组;</li>
+ *     <li>{@code newPosition} 换算新位置; 若本次写入越过了 term 末尾则触发轮转.</li>
+ * </ol>
+ * <p>
+ * 注意第 3 步的顺序: {@code appendUnfragmentedMessage} <b>先无条件推进 tail 再检查是否越界</b>,
+ * 越界才回头补 padding 帧. 这种"先占后验"的写法省掉了热路径上的一次边界分支,
+ * 代价只是越界那一次多做点事——而越界每 term 才发生一次.
+ *
  * @see Aeron#addExclusivePublication(String, int)
  */
 public final class ExclusivePublication extends ExclusivePublicationValues
@@ -570,6 +592,7 @@ public final class ExclusivePublication extends ExclusivePublicationValues
         }
     }
 
+    // 把 append 的结果换算成对外返回的流位置
     private long newPosition(final int resultingOffset)
     {
         if (resultingOffset > 0)
@@ -578,16 +601,19 @@ public final class ExclusivePublication extends ExclusivePublicationValues
             return termBeginPosition + resultingOffset;
         }
 
+        // 为负说明越过了 term 末尾(append 里已补好 padding 帧)
         if ((termBeginPosition + termBufferLength) >= maxPossiblePosition)
         {
-            return MAX_POSITION_EXCEEDED;
+            return MAX_POSITION_EXCEEDED;  // 整条流也到顶了, 不可恢复, 需重建 Publication
         }
 
         rotateTerm();
 
+        // 本次消息**并未写入**, 调用方重试即可写进新 term
         return ADMIN_ACTION;
     }
 
+    // 轮转到下一个 term 分区. 单写入者故无需 CAS, 直接改本地字段再更新共享元数据
     private void rotateTerm()
     {
         final int nextIndex = nextPartitionIndex(activePartitionIndex);
@@ -600,14 +626,19 @@ public final class ExclusivePublication extends ExclusivePublicationValues
 
         final int termCount = nextTermId - initialTermId;
 
+        // 顺序要紧: 先备好下一分区的 tail, 再发布 activeTermCount(store-release) ——
+        // 消费者据后者得知轮转完成, 那时 tail 必已就绪
         initialiseTailWithTermId(logMetaDataBuffer, nextIndex, nextTermId);
         activeTermCountOrdered(logMetaDataBuffer, termCount);
     }
 
+    // 消息放不进当前 term 尾部时, 用 padding 帧填满剩余空间
     private int handleEndOfLog(final UnsafeBuffer termBuffer, final int termLength)
     {
         if (termOffset < termLength)
         {
+            // 消费者读到 padding 类型即跳过整段并转下一分区 ——
+            // 这正是"一条消息不跨 term 边界"的实现手段
             final int offset = termOffset;
             final int paddingLength = termLength - offset;
             headerWriter.write(termBuffer, offset, paddingLength, termId);
@@ -618,6 +649,7 @@ public final class ExclusivePublication extends ExclusivePublicationValues
         return -1;
     }
 
+    // 单帧写入
     private int appendUnfragmentedMessage(
         final int tailCounterOffset,
         final UnsafeBuffer termBuffer,
@@ -630,6 +662,7 @@ public final class ExclusivePublication extends ExclusivePublicationValues
         final int alignedLength = align(frameLength, FRAME_ALIGNMENT);
         final int termLength = termBuffer.capacity();
 
+        // 发布协议第 1 步: 先推进 tail 占住这段空间
         int resultingOffset = termOffset + alignedLength;
         logMetaDataBuffer.putLongRelease(tailCounterOffset, packTail(termId, resultingOffset));
 
@@ -639,6 +672,7 @@ public final class ExclusivePublication extends ExclusivePublicationValues
         }
         else
         {
+            // 第 2 步: 写帧头与净荷. headerWriter 先把帧长字段写成负值(-length)作"写入中"标记, 消费者读到 ≤0 即停下
             headerWriter.write(termBuffer, termOffset, frameLength, termId);
             termBuffer.putBytes(termOffset + HEADER_LENGTH, srcBuffer, srcOffset, length);
 
@@ -648,12 +682,17 @@ public final class ExclusivePublication extends ExclusivePublicationValues
                 termBuffer.putLong(termOffset + RESERVED_VALUE_OFFSET, reservedValue, LITTLE_ENDIAN);
             }
 
+            // 第 3 步(store-release): 写入真实帧长(正值). 该写一旦可见, 前面的头与净荷必然也已可见.
+            // 单写多读因此全程无锁 —— 消费者只需读帧长是否为正(>0), 无需任何屏障配合.
+            // 前提是 term 区域预先清零过(轮转时后台清理), 否则读到上一轮残留的正数会被误判为就绪
             frameLengthOrdered(termBuffer, termOffset, frameLength);
         }
 
         return resultingOffset;
     }
 
+    // 分片写入: 超过 maxPayloadLength 的消息切成多个帧,
+    // 首帧打 BEGIN、末帧打 END、中间帧两者皆无, 由接收侧 FragmentAssembler 重组
     private int appendFragmentedMessage(
         final UnsafeBuffer termBuffer,
         final int tailCounterOffset,
@@ -665,6 +704,8 @@ public final class ExclusivePublication extends ExclusivePublicationValues
         final int framedLength = computeFragmentedFrameLength(length, maxPayloadLength);
         final int termLength = termBuffer.capacity();
 
+        // 整条消息的全部分片**一次性占位**: 不会与其他写入交错, 也保证整条消息不跨 term
+        // (放不下就整体转到下一个 term, 而非切一半留在这里)
         int resultingOffset = termOffset + framedLength;
         logMetaDataBuffer.putLongRelease(tailCounterOffset, packTail(termId, resultingOffset));
 

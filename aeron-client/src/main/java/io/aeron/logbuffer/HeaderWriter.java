@@ -32,6 +32,19 @@ import static io.aeron.protocol.HeaderFlyweight.VERSION_FIELD_OFFSET;
  * <p>
  * This class is designed to be thread safe to be used across multiple producers and makes the header
  * visible in the correct order for consumers.
+ * <p>
+ * 追加消息时写 32 字节数据帧头, 是热路径上被反复调用的一小段代码, 因而做了两处极致优化:
+ * <ul>
+ *     <li><b>3 次 long 写代替 6 次 int 写</b>: 相邻的两个 int 字段被预先拼成一个 long
+ *     （构造期就把 sessionId、streamId 等不变字段移位备好）, 写入时一条指令搞定两个字段;</li>
+ *     <li><b>字节序在构造期定死</b>: 大端机用 {@code NativeBigEndianHeaderWriter} 子类,
+ *     于是每次写入没有任何字节序分支——线上格式恒为小端, 翻转的代价只有大端机器付.</li>
+ * </ul>
+ * <p>
+ * 更关键的是<b>帧长先写成负数</b>（{@code -length}）: 帧长字段此时非 0（区别于"空白"）
+ * 但为负（区别于"就绪"）, 于是并发的扫描者能看出"这里有一帧正在写入", 既不会误读半成品,
+ * 也不会把它当成空白而覆盖. 直到 {@link FrameDescriptor#frameLengthOrdered} 写入正的真实长度,
+ * 该帧才对消费者就绪. 中间那道 {@code storeStoreFence} 保证负长度先于其余头字段落地.
  */
 public class HeaderWriter
 {
