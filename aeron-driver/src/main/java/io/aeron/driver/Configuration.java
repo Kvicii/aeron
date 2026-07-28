@@ -478,6 +478,20 @@ public final class Configuration
 
     /**
      * Default idle strategy for agents.
+     * <p>
+     * <b>空闲策略是 driver 最重要的延迟/CPU 取舍旋钮</b>: Agent 的 {@code doWork()} 返回 0(没活干)时调
+     * {@code idleStrategy.idle()}, 由它决定"怎么等". 常见选择由激进到保守:
+     * <ul>
+     *     <li>{@code BusySpinIdleStrategy} —— 纯自旋, 延迟最低但吃满一个核, 只用于独占 CPU 的极限场景;</li>
+     *     <li>{@code YieldingIdleStrategy} —— 自旋 + {@code Thread.yield}, 略让出 CPU;</li>
+     *     <li><b>{@code BackoffIdleStrategy}(默认)</b> —— 三阶段退避: 先自旋 {@link #IDLE_MAX_SPINS} 次,
+     *     再 yield {@link #IDLE_MAX_YIELDS} 次, 最后 park 一小段并逐步拉长到上限. 空闲时几乎不耗 CPU,
+     *     有负载时又能快速回到自旋态, 是通用场景的平衡点;</li>
+     *     <li>{@code SleepingMillisIdleStrategy} —— 直接睡, 省电但延迟最差, 适合冷路径.</li>
+     * </ul>
+     * 各线程可分别配置(sender / receiver / conductor / sharedNetwork / shared), 具体哪几个生效
+     * 取决于 {@link ThreadingMode}: DEDICATED 用前三个, SHARED_NETWORK 用 conductor+sharedNetwork,
+     * SHARED 只用 shared 一个.
      */
     private static final String DEFAULT_IDLE_STRATEGY = "org.agrona.concurrent.BackoffIdleStrategy";
 

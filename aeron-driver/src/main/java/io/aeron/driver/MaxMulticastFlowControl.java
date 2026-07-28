@@ -30,6 +30,12 @@ import static io.aeron.logbuffer.LogBufferDescriptor.computePosition;
  * <p>
  * Max of right edges.
  * No tracking of receivers.
+ * <p>
+ * 组播默认策略: <b>最快的接收者说了算</b>, 不跟踪任何接收者. 跟不上的接收者会被甩开、自己产生丢包
+ * (可靠流靠 NAK 重传, 非可靠流直接填洞跳过).
+ * <p>
+ * 与 {@code MinMulticastFlowControl} 正好相反 —— Min 是木桶、迁就最慢者, 代价是一个慢节点拖累全体;
+ * Max 保证发送速率不被拖慢, 代价是慢节点丢数据. 行情分发这类场景通常选 Max.
  */
 public class MaxMulticastFlowControl implements FlowControl
 {

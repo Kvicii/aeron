@@ -24,6 +24,13 @@ import java.net.InetSocketAddress;
 
 /**
  * Proxy for offering into the Sender Thread's command queue.
+ * <p>
+ * 与 {@link DriverConductorProxy} 反向: conductor 建好资源后经本类把"接管这条 publication"之类的命令
+ * 投给 Sender 线程(单写单读队列 {@code OneToOneConcurrentArrayQueue}).
+ * <p>
+ * 队列满时计入 failCount 并<b>视为背压</b> —— conductor 会暂停受理新的客户端命令
+ * (见 {@code notAcceptingClientCommands}), 让压力如实传导回客户端而不是在内部堆积.
+ * ReceiverProxy 与本类同构.
  */
 final class SenderProxy extends CommandProxy
 {

@@ -30,6 +30,9 @@ import static io.aeron.logbuffer.LogBufferDescriptor.computePosition;
  * <p>
  * Max of right edges.
  * No tracking of receivers.
+ * <p>
+ * 单播默认策略, 简单到几乎没有状态: 取历次 SM 给出的"右边沿"(消费位置 + 接收窗口)的<b>最大值</b>作 senderLimit.
+ * 单播只有一个接收者, 不需要跟踪谁是谁, 也就没有超时移出那套逻辑 —— 取 max 只是为了容忍 SM 乱序到达.
  */
 public class UnicastFlowControl implements FlowControl
 {

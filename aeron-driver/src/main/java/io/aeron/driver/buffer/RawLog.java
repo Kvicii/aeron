@@ -21,6 +21,10 @@ import java.nio.ByteBuffer;
 
 /**
  * Represents the collection of raw metadata and associated term buffers for publication and image logs.
+ * <p>
+ * driver 侧对一条流的 <b>log 文件</b>的抽象: 3 个 term 分区 + 1 段元数据(布局见
+ * {@code LogBufferDescriptor}). 由 driver 创建, 文件名经控制面回给客户端, 客户端再 mmap 同一个文件
+ * (见 {@code LogBuffers}) —— 两侧映射同一份物理页, 数据从此不再经过 driver.
  */
 public interface RawLog extends AutoCloseable
 {

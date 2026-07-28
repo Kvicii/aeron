@@ -39,6 +39,13 @@ import static org.agrona.BitUtil.align;
 
 /**
  * Encapsulates responsibility for mapping the files into memory used by the log partitions.
+ * <p>
+ * {@link RawLog} 的 mmap 实现. 两处细节值得注意:
+ * <ul>
+ *     <li><b>稀疏文件(SPARSE)可选</b>: 稀疏则页按需分配, 建流快、省磁盘, 但首次写入某页时会有缺页开销;
+ *     非稀疏则预先落实所有页, 建流慢但运行时无抖动 —— 低延迟场景通常关掉 sparse;</li>
+ *     <li><b>超过 1GB 分段映射</b>: 单次 mmap 有大小上限, 大 term 需要拆成多段分别映射再拼成视图.</li>
+ * </ul>
  */
 class MappedRawLog implements RawLog
 {

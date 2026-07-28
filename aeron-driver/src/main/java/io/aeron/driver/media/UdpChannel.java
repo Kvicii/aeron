@@ -33,6 +33,20 @@ import static java.net.InetAddress.getByAddress;
 
 /**
  * The media configuration for Aeron UDP channels as an instantiation of the socket addresses for a {@link ChannelUri}.
+ * <p>
+ * 把 {@link ChannelUri} 这层<b>字符串描述</b>解析成 driver 真正要用的<b>四个 socket 地址</b>
+ * (local/remote × data/control) 加网卡与 TTL 等. 按 URI 形态分三种:
+ * <ul>
+ *     <li><b>组播</b>(endpoint 是组播地址): data 地址=组播组, control 地址由组播地址推导(+1),
+ *     还要解析出走哪块网卡({@code interface=} 参数);</li>
+ *     <li><b>MDC</b>(显式 {@code control=}): 本地绑 control 地址, 远端为 endpoint —— 一个发送端向
+ *     多个动态/手动登记的目的地分发;</li>
+ *     <li><b>普通单播</b>: 本地按 interface 选址, 远端就是 endpoint.</li>
+ * </ul>
+ * <p>
+ * <b>canonicalForm 是关键产物</b>: 它把上述解析结果压成一个规范化字符串, driver 用它做端点去重 ——
+ * 两个 URI 写法不同但 canonicalForm 相同, 就共享同一个 Send/ReceiveChannelEndpoint(即同一个 socket).
+ * 需要强制独占时(如 MDC 每个实例要独立端点), 会追加 tag 或自增后缀破坏这种合并.
  *
  * @see ChannelUri
  * @see io.aeron.ChannelUriStringBuilder
@@ -218,6 +232,7 @@ public final class UdpChannel
                 context.hasTagId(true).tagId(Long.parseLong(tagIdStr));
             }
 
+            // 分支一: 组播 —— data 走组播组地址, control 由它推导; 必须选定一块本地网卡收发
             if (endpointAddress.getAddress().isMulticastAddress())
             {
                 final UnresolvedInterface unresolvedInterface = getInterface(channelUri);
@@ -240,11 +255,13 @@ public final class UdpChannel
                     context.hasMulticastTtl(true).multicastTtl(Integer.parseInt(ttlValue));
                 }
             }
+            // 分支二: MDC(显式 control=) —— 本地绑 control 地址, 一份数据分发给多个登记的目的地
             else if (null != controlAddress)
             {
                 final String controlVal = channelUri.get(MDC_CONTROL_PARAM_NAME);
                 final String endpointVal = channelUri.get(ENDPOINT_PARAM_NAME);
 
+                // 需要独占端点时给 canonicalForm 加后缀(tag 或全局自增), 故意破坏去重, 避免与别的流共享 socket
                 String suffix = "";
                 if (requiresAdditionalSuffix)
                 {

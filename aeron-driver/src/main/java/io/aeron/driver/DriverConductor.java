@@ -160,6 +160,34 @@ import static org.agrona.collections.ArrayListUtil.fastUnorderedRemove;
 
 /**
  * Driver Conductor that takes commands from publishers and subscribers, and orchestrates the media driver.
+ * <p>
+ * driver 的<b>控制面中枢</b>. 与 {@link Sender}/{@link Receiver} 那两个纯数据面 Agent 分工明确:
+ * 那两个只管把字节搬进搬出, <b>所有资源的创建、销毁与状态决策都在这里</b>.
+ * 这样切分之后, 数据面的 duty cycle 里没有任何分配、查表或生命周期判断, 延迟才稳得住.
+ * <p>
+ * 承担四类职责, 对应 {@link #doWork()} 的四段:
+ * <ol>
+ *     <li><b>定时器</b>（{@link #processTimers}）: 刷新心跳、按超时清理各类资源、
+ *     检测被阻塞的命令环形缓冲;</li>
+ *     <li><b>客户端命令</b>（{@code processClientCommands}）: 从 CnC 文件的命令 ring buffer 里
+ *     读取 addPublication / addSubscription 之类的请求, 建好资源后经 {@code clientProxy} 回执;</li>
+ *     <li><b>内部命令</b>（{@code drainCommandQueue}）: Sender/Receiver 线程<b>不能自己建资源</b>,
+ *     只能把请求（如"收到 SETUP, 请建 PublicationImage"）投进队列由本线程执行;</li>
+ *     <li><b>位置跟踪</b>（{@code trackStreamPositions}）: 驱动每个 Image 的丢包扫描与拥塞控制,
+ *     并更新各 Publication 回馈给应用的 publisherLimit —— 流控的计算发生在这里,
+ *     结果由数据面线程读取（见 {@link PublicationImage} 的 seqlock 说明）.</li>
+ * </ol>
+ * <p>
+ * <b>资源用 link 与引用计数管理</b>: 同一个 channel 上的多个订阅共享一个
+ * {@link io.aeron.driver.media.ReceiveChannelEndpoint}, 同一条 IPC 流的多个订阅者共享一个
+ * {@link IpcPublication}. {@code *Link} 对象代表"某客户端对某资源的一次引用",
+ * 客户端超时或显式关闭时先移除 link, 引用归零的资源才真正销毁.
+ * <p>
+ * 销毁不是立即的: 资源先进入 LINGER 状态停留一段时间, 让在途数据与尚未消费完的消费者收尾,
+ * 之后才回收 log buffer. 这就是 {@code checkManagedResources} 每个定时周期在做的事.
+ * <p>
+ * 单线程运行, 因此上面那些 ArrayList 与 map 全部无需同步——跨线程的东西一律走
+ * {@code driverCmdQueue} 或共享内存计数器.
  */
 public final class DriverConductor implements Agent
 {
@@ -298,9 +326,12 @@ public final class DriverConductor implements Agent
         trackTime(nowNs);
 
         int workCount = 0;
+        // 顺序有意义: 先清理失效资源, 再处理命令(可能新建资源),
+        // 最后跟踪位置 —— 于是位置跟踪面对的始终是本轮整理过的资源集合
         workCount += processTimers(nowNs);
         workCount += processClientCommands();
         workCount += drainCommandQueue();
+        // 传入已有 workCount 只作累加起点: 把位置跟踪的工作量并进 doWork 返回值, 供空闲策略判断是否退避
         workCount += trackStreamPositions(workCount, nowNs);
 
         return workCount;
@@ -314,6 +345,9 @@ public final class DriverConductor implements Agent
     }
 
     @SuppressWarnings("MethodLength")
+    // 运行在 **conductor 线程**(Receiver 收到 SETUP 后只是经 conductorProxy 把本调用投递过来).
+    // 建 Image 要分配 log buffer、注册计数器、通知客户端, 且可能背压一轮做不完, 故包成可分期的
+    // CreatePublicationImageCommand 交给命令槽, 由后续各轮 drainCommandQueue 反复 execute 直到完成
     void onCreatePublicationImage(
         final int sessionId,
         final int streamId,
@@ -1155,8 +1189,11 @@ public final class DriverConductor implements Agent
     private void heartbeatAndCheckTimers(final long nowNs)
     {
         final long nowMs = cachedEpochClock.time();
+        // 客户端据此判断 driver 是否还活着
         toDriverCommands.consumerHeartbeatTime(nowMs);
 
+        // 顺序从**引用方到被引用方**: client 消失后其 link 才失去引用,
+        // link 清掉后 publication 的引用计数才可能归零. 反序会让资源多留一个周期
         checkManagedResources(clients, nowNs, nowMs);
         checkManagedResources(publicationLinks, nowNs, nowMs);
         checkManagedResources(networkPublications, nowNs, nowMs);
@@ -1166,14 +1203,18 @@ public final class DriverConductor implements Agent
         checkManagedResources(counterLinks, nowNs, nowMs);
     }
 
+    // 检测并解开**被卡死的命令 ring buffer**
     private void checkForBlockedToDriverCommands(final long nowNs)
     {
         final long consumerPosition = toDriverCommands.consumerPosition();
 
+        // "消费位置不动但生产位置在前面" = 某客户端写命令写到一半崩溃, 留下半条消息把后面全堵住
         if (consumerPosition == lastCommandConsumerPosition && toDriverCommands.producerPosition() > consumerPosition)
         {
             if ((timeOfLastToDriverPositionChangeNs + clientLivenessTimeoutNs) - nowNs < 0)
             {
+                // 跳过那条残缺记录. 这是用共享内存做 IPC 的代价:
+                // 写入方可以在任意时刻死掉, 读取方必须能自愈
                 if (toDriverCommands.unblock())
                 {
                     ctx.systemCounters().get(UNBLOCKED_COMMANDS).incrementRelease();
@@ -2001,13 +2042,17 @@ public final class DriverConductor implements Agent
         }
     }
 
+    // 资源生命周期的统一处理: 推进时间事件, 到期的移除并释放
     private <T extends DriverManagedResource> void checkManagedResources(
         final ArrayList<T> list, final long nowNs, final long nowMs)
     {
+        // 倒序遍历配合 fastUnorderedRemove: 移除 O(1) 且不影响尚未访问的下标
         for (int lastIndex = list.size() - 1, i = lastIndex; i >= 0; i--)
         {
             final DriverManagedResource resource = list.get(i);
 
+            // 状态转移(ACTIVE -> DRAINING -> LINGER -> DONE)由各资源自己判断,
+            // 这里只认最终的 hasReachedEndOfLife
             resource.onTimeEvent(nowNs, nowMs, this);
 
             if (resource.hasReachedEndOfLife())
@@ -2023,6 +2068,8 @@ public final class DriverConductor implements Agent
                     recordError(ex);
                 }
 
+                // log buffer 不在 close() 里释放而是交给 nativeResourceAgent 异步 unmap:
+                // munmap 可能耗时较长(尤其大页或脏页多时), 放在 conductor 线程上会造成明显抖动
                 if (resource instanceof IpcPublication ipcPublication)
                 {
                     nativeResourceAgentProxy.freeLogBuffer(ipcPublication.rawLog());
@@ -2085,16 +2132,19 @@ public final class DriverConductor implements Agent
         return workCount;
     }
 
+    // conductor 承担数据面"脑力活"的地方 —— 放在这里而非数据面线程, 是为了让收发路径只做搬运
     private int trackStreamPositions(final int existingWorkCount, final long nowNs)
     {
         int workCount = existingWorkCount;
 
+        // 扫丢包、跑拥塞控制、算出下一个 SM 的内容, 结果写进 seqlock 由 Receiver 线程发出
         final ArrayList<PublicationImage> publicationImages = this.publicationImages;
         for (int i = 0, size = publicationImages.size(); i < size; i++)
         {
             workCount += publicationImages.get(i).trackRebuild(nowNs);
         }
 
+        // 把接收端的消费进度换算成 publisherLimit 回馈给应用 —— 背压链条的最后一环
         final ArrayList<NetworkPublication> networkPublications = this.networkPublications;
         for (int i = 0, size = networkPublications.size(); i < size; i++)
         {
@@ -2142,12 +2192,14 @@ public final class DriverConductor implements Agent
         return workCount;
     }
 
+    // 处理来自 Sender/Receiver/client 线程经 proxy 投递的内部命令. 两条路径见下面 if/else
     private int drainCommandQueue()
     {
         int workCount = 0;
 
         if (null == driverCommand)
         {
+            // 无在途命令: 取一条 Runnable 直接跑完
             final Runnable command = driverCmdQueue.poll();
             if (null != command)
             {
@@ -2159,6 +2211,9 @@ public final class DriverConductor implements Agent
         {
             try
             {
+                // 在途的是**可分期执行**的 Command(如建 Image 要分配 log buffer, 一轮可能做不完),
+                // 每轮调一次 execute, 返回 true 才算完成. 同一时刻只允许一条(见 scheduleDriverCommand),
+                // 于是慢命令会暂时挡住后面的 —— 换来逻辑简单且无并发窗口
                 if (driverCommand.execute())
                 {
                     CloseHelper.quietClose(driverCommand);

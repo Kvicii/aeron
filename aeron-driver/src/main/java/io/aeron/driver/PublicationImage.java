@@ -113,6 +113,32 @@ class PublicationImagePadding3 extends PublicationImageReceiverFields
 
 /**
  * State maintained for active sessionIds within a channel for receiver processing.
+ * <p>
+ * driver 接收侧的<b>核心</b>: 一条入站流（channel + sessionId + streamId）一个实例, 同时承担
+ * term 重建、丢包检测与控制反馈（SM / NAK）三件事. 与发送侧的
+ * {@link NetworkPublication} 对称, 与客户端的 {@link io.aeron.Image} 共享同一份 log buffer.
+ * <p>
+ * <b>本类由两个线程操作</b>, 这是它全部复杂度的来源:
+ * <ul>
+ *     <li><b>Receiver 线程</b>: {@link #insertPacket} 收包写入 term,
+ *     {@link #sendPendingStatusMessage} 与 {@link #processPendingLoss} 发出控制包;</li>
+ *     <li><b>DriverConductor 线程</b>: {@link #trackRebuild} 跑丢包扫描与拥塞控制,
+ *     算出"该发什么 SM""哪里丢了包", 但<b>自己不发</b>, 只把意图写下来.</li>
+ * </ul>
+ * <p>
+ * 两者之间用<b>无锁 seqlock</b> 传递意图, 而非队列或锁. 以 SM 为例:
+ * Conductor 写之前先递增 {@code beginSmChange}, 写完再递增 {@code endSmChange};
+ * Receiver 读时先取 {@code endSmChange}, 读出数据, 插入 loadLoadFence, 再核对
+ * {@code beginSmChange} 是否仍等于它——相等说明这期间没人在写, 数据自洽;
+ * 不等则说明读到了半更新的值, <b>本轮直接跳过</b>, 下一轮再读.
+ * 跳过是安全的, 因为 SM 与 NAK 本就是周期性重发的, 迟一轮无妨.
+ * 丢包信息（{@code beginLossChange}/{@code endLossChange}）用完全相同的手法.
+ * <p>
+ * 类经一串 padding 父类把 <b>Conductor 私有热字段与 Receiver 私有热字段</b>隔到不同缓存行,
+ * 避免两线程互相使对方缓存行失效(seqlock 两组序号本身是跨线程共享通道, 在类体内相邻, 不在隔离之列).
+ * <p>
+ * 可靠性策略由 {@code isReliable} 决定: 可靠流发 NAK 请求重传;
+ * 非可靠流直接用 padding 填洞跳过（tryFillGap）, 宁可丢数据也不阻塞后续.
  */
 public final class PublicationImage
     extends PublicationImagePadding3
@@ -152,6 +178,8 @@ public final class PublicationImage
         }
     }
 
+    // seqlock 序号对: Conductor 写 SM 意图前后各递增一次, Receiver 据此判断读到的是否为完整快照.
+    // 详见类注释. nextSm* 是被保护的数据本身.
     private volatile long beginSmChange;
     private volatile long endSmChange;
     private long nextSmPosition;
@@ -164,6 +192,8 @@ public final class PublicationImage
     private final long smTimeoutNs;
     private final long maxReceiverWindowLength;
 
+    // 与上面同构的第二组 seqlock: 保护丢包区间(loss*), 由 Conductor 的 LossDetector 写、Receiver 读.
+    // 两组分开是因为二者的更新频率与时机完全不同, 合用一个序号会互相拖累.
     volatile long beginLossChange;
     volatile long endLossChange;
     int lossTermId;
@@ -614,6 +644,7 @@ public final class PublicationImage
      * @param srcAddress     from which the packet came.
      * @return number of bytes applied as a result of this insertion.
      */
+    // 接收侧写入主干(Receiver 线程): 窗口内数据帧幂等写回 term, 心跳只更新连接活性与水位
     int insertPacket(
         final int termId,
         final int termOffset,
@@ -631,8 +662,10 @@ public final class PublicationImage
         final long packetPosition = computePosition(termId, termOffset, positionBitsToShift, initialTermId);
         final long proposedPosition = isHeartbeat ? packetPosition : packetPosition + length;
 
+        // 越过接收窗口上沿(overrun)则整包丢弃, 不写 term
         if (!isFlowControlOverRun(proposedPosition))
         {
+            // 心跳帧无 payload: 只刷新连接活性、EOS 判定与水位, 不进 TermRebuilder
             if (isHeartbeat)
             {
                 final long potentialWindowBottom = lastSmPosition - (termLengthMask + 1);
@@ -674,6 +707,7 @@ public final class PublicationImage
                     flowControlUnderRuns.incrementRelease();
                 }
             }
+            // 数据帧: 未落在已消费区(underrun=陈旧/重复包)才写入
             else if (!isFlowControlUnderRun(packetPosition))
             {
                 final long nowNs = cachedNanoClock.nanoTime();
@@ -681,9 +715,10 @@ public final class PublicationImage
                 trackConnection(transportIndex, srcAddress, nowNs);
 
                 final UnsafeBuffer termBuffer = termBuffers[indexByPosition(packetPosition, positionBitsToShift)];
+                // 按 termOffset 幂等写回, 乱序/重复包自动归位(term 单写多读无锁)
                 TermRebuilder.insert(termBuffer, termOffset, buffer, length);
 
-                hwmPosition.proposeMaxRelease(proposedPosition);
+                hwmPosition.proposeMaxRelease(proposedPosition);  // 推进最高水位 hwm(单调)
             }
             else if (packetPosition >= (lastSmPosition - maxReceiverWindowLength))
             {
@@ -745,6 +780,7 @@ public final class PublicationImage
      * @param nowNs current time.
      * @return number of work items processed.
      */
+    // Receiver 线程: 把 Conductor 算好的 SM 发出去
     int sendPendingStatusMessage(final long nowNs)
     {
         int workCount = 0;
@@ -771,13 +807,19 @@ public final class PublicationImage
             channelEndpoint.sendResponseSetup(imageConnections, sessionId, streamId, responseSessionId);
         }
 
+        // 两种触发: 序号变了(Conductor 有新意图), 或到了超时(周期性重发,
+        // 保证发送端即使在流空闲时也能维持窗口与连接)
         if (changeNumber != lastSmChangeNumber || hasSmTimedOut)
         {
+            // seqlock 读侧: 先取 end 序号, 读出数据
             final long smPosition = nextSmPosition;
             final int receiverWindowLength = nextSmReceiverWindowLength;
 
+            // 阻止上面的读被重排到下面的序号读之后
             VarHandle.loadLoadFence();
 
+            // 核对 begin 仍等于 end: 不等说明 Conductor 正在写, 读到的是半成品, 本轮放弃发送.
+            // 但 workCount 仍记 1 —— 确实做了工作且下轮会重试, 避免上层误判空闲而退避
             if (changeNumber == (long)BEGIN_SM_CHANGE_VH.getAcquire(this))
             {
                 final int termId = computeTermIdFromPosition(smPosition, positionBitsToShift, initialTermId);
@@ -809,6 +851,7 @@ public final class PublicationImage
      *
      * @return number of work items processed.
      */
+    // Receiver 线程: 处理 Conductor 检测到的丢包
     int processPendingLoss()
     {
         if (isPublicationRevoked(rawLog.metaData()))
@@ -821,6 +864,7 @@ public final class PublicationImage
 
         if (changeNumber != lastLossChangeNumber)
         {
+            // seqlock 读侧, 手法与 sendPendingStatusMessage 完全相同
             final int termId = lossTermId;
             final int termOffset = lossTermOffset;
             final int length = lossLength;
@@ -831,6 +875,7 @@ public final class PublicationImage
             {
                 if (isReliable)
                 {
+                    // 可靠流: 发 NAK 请求重传
                     channelEndpoint.sendNakMessage(imageConnections, sessionId, streamId, termId, termOffset, length);
                     // FIXME: Increment only if sent successfully
                     nakMessagesSent.incrementRelease();
@@ -838,6 +883,8 @@ public final class PublicationImage
                 }
                 else
                 {
+                    // 非可靠流: 直接把空洞填成 padding 跳过, 宁可丢数据也让重建位置继续前进,
+                    // 而不是永远卡在缺口处
                     final UnsafeBuffer termBuffer = termBuffers[indexByTerm(initialTermId, termId)];
                     if (tryFillGap(rawLog.metaData(), termBuffer, termId, termOffset, length))
                     {

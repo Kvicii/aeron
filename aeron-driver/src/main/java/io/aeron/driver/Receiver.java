@@ -39,6 +39,20 @@ import static io.aeron.driver.status.SystemCounterDescriptor.RESOLUTION_CHANGES;
 /**
  * Agent that receives messages streams and rebuilds {@link PublicationImage}s, plus iterates over them sending status
  * and control messages back to the {@link Sender}.
+ * <p>
+ * driver 的<b>接收线程</b>, 与 {@link Sender} 对称. 每轮 duty cycle 两段:
+ * <ol>
+ *     <li>{@link io.aeron.driver.media.DataTransportPoller} 收包 —— 经
+ *     {@code ReceiveChannelEndpoint} 与 {@link DataPacketDispatcher} 一路路由到
+ *     {@link PublicationImage} 写进 term;</li>
+ *     <li>遍历所有 Image 发出<b>控制反馈</b>: SM（流控与保活）、NAK（请求重传）、RTT 测量.</li>
+ * </ol>
+ * 注意这些控制包的<b>内容是 DriverConductor 线程算好的</b>, 本线程只负责发送（见
+ * PublicationImage 的 seqlock 说明）——收包路径因此保持极短, 丢包检测与拥塞控制那些
+ * 相对耗时的计算被挪到了 conductor 上, 不拖慢收包.
+ * <p>
+ * 遍历失效 Image 用<b>倒序</b>: 移除走 ArrayUtil.remove(有序、新建数组、O(n)), 倒序保证删掉下标 i
+ * 不影响尚未访问的更低下标. (fastUnorderedRemove 只用于下面的 pendingSetupMessages)
  */
 public final class Receiver implements Agent
 {

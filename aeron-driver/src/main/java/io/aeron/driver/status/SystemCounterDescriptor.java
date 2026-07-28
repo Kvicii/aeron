@@ -71,6 +71,13 @@ import static io.aeron.AeronCounters.SYSTEM_COUNTER_ID_UNBLOCKED_PUBLICATIONS;
 
 /**
  * System-wide counters for monitoring. These are separate from counters used for position tracking on streams.
+ * <p>
+ * <b>driver 级别的全局计数器清单</b>(与"每条流一个"的位置计数器区分开). 全部发布在 CnC 文件的
+ * counters 区, 因此 {@code AeronStat} 之类的工具能<b>另起一个进程</b>零成本地读到运行时状态.
+ * <p>
+ * 排障时最常看的几类: 收发字节与包数(吞吐)、NAK/重传/丢包(网络质量)、
+ * 各种 {@code *_OVERRUNS}/{@code ERRORS}(容量或配置问题)、conductor/sender/receiver 的
+ * duty cycle 与工作量(线程是否饱和). 计数器只增不减, 观察的是<b>斜率</b>而非绝对值.
  */
 public enum SystemCounterDescriptor
 {

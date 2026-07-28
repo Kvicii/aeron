@@ -17,6 +17,19 @@ package io.aeron.driver;
 
 import org.agrona.concurrent.status.ReadablePosition;
 
+/**
+ * State for an untethered subscription.
+ * <p>
+ * <b>非 tether 订阅的状态机</b>. tether=true(默认)的订阅参与流控, 会拖慢发布者;
+ * 而 {@code tether=false} 的旁路消费者(监控、审计、调试)<b>不该拖累主链路</b>, 于是走这套三态:
+ * <ul>
+ *     <li><b>ACTIVE</b> —— 正常消费, 位置计入流控;</li>
+ *     <li><b>LINGER</b> —— 落后超出窗口了, 先宽限一小段(可能只是偶发卡顿), 此时已<b>不再计入流控</b>,
+ *     发布者不会再被它拖慢;</li>
+ *     <li><b>RESTING</b> —— 宽限期过仍跟不上, 彻底移出这条流(Image 对它不可用). 若配了 rejoin,
+ *     休息一段后重新以当前位置加入 —— 中间的数据就丢了, 这正是"宁可丢数据也不拖累主链路"的取舍.</li>
+ * </ul>
+ */
 class UntetheredSubscription
 {
     @SuppressWarnings("JavadocVariable")

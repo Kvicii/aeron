@@ -28,6 +28,19 @@ import static org.agrona.concurrent.status.CountersReader.MAX_LABEL_LENGTH;
 /**
  * Allocates counters on a stream of messages.
  * <p>
+ * <b>一条流上的位置计数器全家桶</b>. 把它们按顺序看就是一条完整的<b>背压链</b>:
+ * <pre>
+ *   pub-pos ≥ pub-lmt ← 由订阅者位置算出(发布者被卡在这里)
+ *      ↓ 发送
+ *   snd-pos ≥ snd-lmt ← 由对端 SM 经流控算出(Sender 被卡在这里)
+ *      ↓ 网络
+ *   rcv-hwm ≥ rcv-pos ← 收到的最高水位 vs 已重建位置(差值=在途/丢失)
+ *      ↓ 消费
+ *   sub-pos           ← 订阅者读到哪(它又反过来决定 pub-lmt)
+ * </pre>
+ * 排障时对比相邻两个计数器的差值, 就能定位<b>瓶颈在哪一段</b>: pub-pos 贴着 pub-lmt 说明消费者慢,
+ * snd-pos 贴着 snd-lmt 说明对端窗口小或网络堵, rcv-hwm 远大于 rcv-pos 说明在丢包.
+ * <p>
  * Positions tracked in bytes include:
  * <ul>
  * <li>{@link PublisherPos}: Highest position on a {@link io.aeron.Publication} reached for offers and claims as an

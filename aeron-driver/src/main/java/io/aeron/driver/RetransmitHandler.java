@@ -27,6 +27,17 @@ import org.agrona.concurrent.status.AtomicCounter;
  * When configured for unicast, a single outstanding retransmit is permitted, and additional received NAKs
  * will be ignored iff they overlap the current retransmit - otherwise the previous retransmit is assumed to have
  * 'worked' and the new NAK will take its place.
+ * <p>
+ * <b>发送侧的重传决策器</b>: 收到 NAK 后不是立刻重发, 而是走"延迟 + linger"两段状态机, 核心是<b>抑制重传风暴</b>.
+ * <ul>
+ *     <li><b>DELAYED(延迟期)</b>: 由 {@code delayGenerator} 给一个随机退避. 组播下多个接收者会为同一个洞
+ *     几乎同时发 NAK, 若各自立即重传就是 N 倍放大; 退避期内其他 NAK 落到同一区间会被合并/忽略;</li>
+ *     <li><b>LINGERING(逗留期)</b>: 重发之后再压一段 {@code lingerTimeoutGenerator} 的静默期, 期间同区间的
+ *     NAK 一律忽略 —— 因为数据正在路上, 接收者还没来得及看到.</li>
+ * </ul>
+ * 并发上限也按语义分流: 组播/MDC 允许多个在途重传({@code maxRetransmits}, 超出计 overflow 计数器),
+ * 单播只允许一个 —— 单播只有一个接收者, 新 NAK 说明上一次重传已经"生效过"了, 直接顶替即可.
+ * 重传长度还要经 {@code FlowControl.maxRetransmissionLength} 夹一次, 不让一次重传冲垮流控窗口.
  */
 public final class RetransmitHandler
 {
@@ -98,7 +109,9 @@ public final class RetransmitHandler
     {
         if (!isInvalid(termOffset, termLength, length) && 0 != length)
         {
+            // 先让流控夹一下重传长度: 一次重传不能超过对端窗口能吃下的量
             final int retransmitLength = flowControl.maxRetransmissionLength(termOffset, length, termLength, mtuLength);
+            // 找一个可用槽位; 返回 null = 该区间已有在途重传(重复 NAK)或槽位用尽, 直接忽略本次 NAK
             final RetransmitAction action = scanForAvailableRetransmit(termId, termOffset, retransmitLength);
             if (null != action)
             {
@@ -109,11 +122,13 @@ public final class RetransmitHandler
                 final long delay = delayGenerator.generateDelayNs();
                 if (0 == delay)
                 {
+                    // 延迟配置为 0(典型单播): 立即重发, 随后进 linger 静默期防重复 NAK 引发二次重传
                     retransmitSender.resend(termId, termOffset, action.length);
                     action.linger(lingerTimeoutGenerator.generateDelayNs(), nanoClock.nanoTime());
                 }
                 else
                 {
+                    // 组播: 先退避. 退避期内别的接收者对同一个洞发来的 NAK 会被上面的 scan 挡掉, 于是只重传一次
                     action.delay(delay, nanoClock.nanoTime());
                 }
             }
@@ -150,6 +165,7 @@ public final class RetransmitHandler
         {
             for (final RetransmitAction action : retransmitActionPool)
             {
+                // 退避到期 → 真正重发, 然后转入 linger 静默期
                 if (RetransmitAction.State.DELAYED == action.state && (action.expiryNs - nowNs < 0))
                 {
                     retransmitSender.resend(action.termId, action.termOffset, action.length);

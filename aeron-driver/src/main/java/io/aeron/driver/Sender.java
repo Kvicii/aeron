@@ -56,6 +56,20 @@ class SenderRhsPadding extends SenderHotFields
 /**
  * Agent that iterates over {@link NetworkPublication}s for sending them to {@link Receiver}s on behalf of registered
  * subscribers.
+ * <p>
+ * driver 的<b>发送线程</b>: 唯一真正把字节写进 socket 的地方. 应用线程只把消息写进共享的
+ * log buffer（见 {@link io.aeron.Publication}）, 由本 Agent 轮询各 {@link NetworkPublication}
+ * 扫出可发数据并送出——发送与应用彻底解耦, 应用线程从不碰网络栈, 也不受网络抖动影响.
+ * <p>
+ * 每轮 duty cycle 三件事: 取一条来自 conductor 的命令、{@link #doSend} 遍历所有 publication 发数据、
+ * 按需轮询控制通道收 SM/NAK（{@link ControlTransportPoller}）.
+ * <p>
+ * 控制通道<b>不是每轮都收</b>, 而是满足以下任一条件才收: 本轮没发出任何数据（空闲, 正好去收）、
+ * 连续发送达到 {@code dutyCycleRatio} 次、超过半个 SM 超时、或出现了 short send（说明可能有背压）.
+ * 这个策略把 CPU 优先给发送, 又保证流控反馈不会被饿死.
+ * <p>
+ * 热字段（轮询计时与轮转下标）被前后 64 字节 padding 包围以独占缓存行——本类与 Receiver、
+ * conductor 并发运行, 避免伪共享.
  */
 public final class Sender extends SenderRhsPadding implements Agent
 {
@@ -209,18 +223,22 @@ public final class Sender extends SenderRhsPadding implements Agent
         resolutionChanges.getAndAddRelease(1);
     }
 
+    // 遍历所有 publication 各发一次
     private int doSend(final long nowNs)
     {
         int bytesSent = 0;
         final NetworkPublication[] publications = this.networkPublications;
         final int length = publications.length;
 
+        // 每轮换一个起点: 固定从 0 开始的话, 靠前的 publication 会持续抢占发送机会
+        // (尤其在 socket 缓冲或流控窗口受限时), 靠后的可能长期饿死
         int startingIndex = roundRobinIndex++;
         if (startingIndex >= length)
         {
             roundRobinIndex = startingIndex = 0;
         }
 
+        // 两个循环合起来是"从 startingIndex 绕一圈回来"
         for (int i = startingIndex; i < length; i++)
         {
             bytesSent += publications[i].send(nowNs);

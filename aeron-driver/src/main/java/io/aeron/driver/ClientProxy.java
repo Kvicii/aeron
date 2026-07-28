@@ -29,6 +29,12 @@ import static io.aeron.command.ControlProtocolEvents.*;
 
 /**
  * Proxy for communicating from the driver to the client conductor.
+ * <p>
+ * driver → 客户端的<b>事件发布端</b>(客户端侧的接收端是 {@code DriverEventsAdapter}): 把
+ * "publication 建好了""新 image 出现""流结束""出错了"广播进 CnC 文件的 to-clients 缓冲.
+ * <p>
+ * 用 {@code BroadcastTransmitter} 而非队列: 一个 driver 服务多个客户端进程, 广播让每个客户端
+ * 各读各的、互不影响; 代价是跟不上的客户端会被覆盖并判定掉队.
  */
 final class ClientProxy
 {

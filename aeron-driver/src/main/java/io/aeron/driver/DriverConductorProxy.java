@@ -26,6 +26,13 @@ import java.net.InetSocketAddress;
 
 /**
  * Proxy for sending commands to the {@link DriverConductor}.
+ * <p>
+ * <b>Sender/Receiver 线程回头找 conductor 办事的唯一通道</b>. 数据面线程发现了事实(收到 SETUP、
+ * 检测到流结束), 但建资源、动 Catalog、通知客户端都是 conductor 的活 —— 于是把动作包成 Runnable
+ * 投进 {@code ManyToOneConcurrentLinkedQueue}, 由 conductor 在自己的 duty cycle 里取出执行.
+ * <p>
+ * 所以看到 {@code conductorProxy.xxx()} 就要意识到: <b>调用发生在这个线程, 执行发生在 conductor 线程</b>.
+ * 单线程模式(SHARED)下 proxy 会直接调用而不入队, 省掉一次绕行.
  */
 @InternalApi
 public final class DriverConductorProxy

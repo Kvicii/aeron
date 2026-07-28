@@ -26,6 +26,15 @@ import java.net.InetSocketAddress;
 
 /**
  * Strategy for applying flow control to the {@link Sender} on each stream.
+ * <p>
+ * <b>发送侧</b>的流控 SPI(与接收侧的 {@code CongestionControl} 分工不同): 接收者的 SM 报文到达时,
+ * 由本策略把"谁消费到哪、窗口多大"换算成 <b>senderLimit</b> —— Sender 只能发到这个位置为止.
+ * <p>
+ * 策略由 channel URI 的 {@code fc=} 选择, 差别只在"多个接收者时听谁的":
+ * {@code Max}(最快者主导, 慢的自己丢) / {@code Min}(木桶, 迁就最慢者) / {@code Tagged}(只听打了 tag 的那些).
+ * 单播只有一个接收者, 无需选择.
+ * <p>
+ * 它还负责 {@code maxRetransmissionLength} —— 给重传长度设上限, 免得一次重传冲垮接收窗口.
  */
 public interface FlowControl extends AutoCloseable
 {

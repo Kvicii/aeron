@@ -48,6 +48,16 @@ import static org.agrona.BitUtil.CACHE_LINE_LENGTH;
 /**
  * Encapsulates the polling of control {@link UdpChannelTransport}s using whatever means provides the lowest latency.
  */
+/**
+ * {@link io.aeron.driver.Sender} 线程的<b>控制回包入口</b>, 与 {@link DataTransportPoller} 反向对称:
+ * 那个在接收端收数据帧, 这个在发送端收<b>控制帧</b>——SM（流控）、NAK（重传请求）、
+ * ERR（错误）、RTTM（时延测量）、RSP_SETUP（响应通道建立）, 分派给 {@link SendChannelEndpoint}.
+ * <p>
+ * 收包策略与 DataTransportPoller 一致（少量传输直接轮询、多了才用 Selector）, 理由相同.
+ * <p>
+ * 之所以由 Sender 线程而非 Receiver 线程来收: 这些控制帧的处理结果直接影响下一轮该发多少
+ * （senderLimit）与该重传什么, 放在同一线程上就无需任何跨线程传递.
+ */
 public final class ControlTransportPoller extends UdpTransportPoller
 {
     private final ByteBuffer byteBuffer = BufferUtil.allocateDirectAligned(

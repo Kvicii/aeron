@@ -32,6 +32,11 @@ import static io.aeron.logbuffer.LogBufferDescriptor.computeLogLength;
 
 /**
  * Factory for creating {@link RawLog}s in the source publications or publication images directories as appropriate.
+ * <p>
+ * 建 log 文件的唯一出口, 按用途分目录存放: 本机发出的流进 {@code publications/}, 收到的流进 {@code images/}.
+ * <p>
+ * 每次创建前检查<b>剩余磁盘空间</b>: 低于阈值时告警甚至拒绝建流 —— log 文件按 term 长度预留,
+ * 一条流动辄几十上百 MB, 磁盘满会让 driver 陷入无法恢复的状态, 因此宁可提前拒绝.
  */
 public class FileStoreLogFactory implements LogFactory
 {

@@ -31,6 +31,11 @@ import static java.util.Collections.sort;
 
 /**
  * Collection of network specific utility functions.
+ * <p>
+ * 主要解决一件事: URI 里的 {@code interface=} 参数(可以只给网段, 如 {@code 192.168.0.0/24})
+ * 要对应到本机<b>哪一块网卡</b>. 做法是把所有网卡地址与给定网段逐一比对,
+ * <b>按子网前缀长度从长到短排序</b> —— 前缀越长越精确, 于是"最具体的匹配优先", 与路由表的最长前缀匹配同理.
+ * 多网卡机器(业务网/存储网/管理网分离)上, 这决定了组播与单播究竟从哪张网卡收发.
  */
 public final class NetworkUtil
 {

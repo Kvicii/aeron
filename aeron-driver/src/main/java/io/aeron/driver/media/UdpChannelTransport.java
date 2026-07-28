@@ -41,6 +41,16 @@ import static java.net.StandardSocketOptions.SO_SNDBUF;
 /**
  * Base class for UDP channel transports which is specialised for send or receive endpoints.
  */
+/**
+ * UDP 传输的基类, 收发两端各有一个子类（{@link SendChannelEndpoint} / {@link ReceiveChannelEndpoint}）.
+ * 把 socket 的创建、绑定、组播加入、缓冲区大小、多播 TTL 等平台细节收拢在此.
+ * <p>
+ * 几处与延迟直接相关的设置值得留意: socket 收发缓冲区大小需与流控窗口匹配（太小会丢包,
+ * 太大则延迟膨胀）; 单播下 socket 会 {@code connect} 到固定对端, 使内核跳过每包的路由查找;
+ * 组播需显式设置接口与 TTL, 否则包可能走错网卡或跨不出本机.
+ * <p>
+ * 收包统一走一个复用的堆外缓冲区, 不做任何拷贝——包读进来后由上层直接在其上做 flyweight 解析.
+ */
 public abstract class UdpChannelTransport implements AutoCloseable
 {
     /**

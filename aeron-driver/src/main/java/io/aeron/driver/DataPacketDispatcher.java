@@ -35,6 +35,26 @@ import static io.aeron.driver.DataPacketDispatcher.SessionState.*;
  * <p>
  * All methods should be called from the {@link Receiver} thread.
  */
+/**
+ * 入站帧的<b>路由中枢</b>: 一个 {@link io.aeron.driver.media.ReceiveChannelEndpoint} 上收到的所有包
+ * 都汇到这里, 按 (streamId, sessionId) 二级查表送给对应的 {@link PublicationImage}.
+ * <p>
+ * 难点不在查表, 而在<b>还没有 Image 时怎么办</b>. 收到一个陌生 sessionId 的数据帧,
+ * 无法凭它建 Image ——建流需要 initialTermId、termLength、mtu 等参数, 而数据帧里没有这些.
+ * 这些参数只在 <b>SETUP 帧</b>里. 于是每个 (stream, session) 维护一个小状态机:
+ * <ul>
+ *     <li>{@code PENDING_SETUP_FRAME}: 收到数据但缺 SETUP, 回一个带 SEND_SETUP 标志的 SM
+ *     <b>向发送端讨要 SETUP</b>, 等它到达;</li>
+ *     <li>{@code INIT_IN_PROGRESS}: SETUP 已收到, 正在异步创建 Image（要向 conductor 申请 log buffer）,
+ *     此间的数据帧先丢弃, 由后续重传补回;</li>
+ *     <li>{@code ACTIVE}: Image 就绪, 数据帧直接插入;</li>
+ *     <li>{@code ON_COOL_DOWN}: Image 刚被销毁的<b>冷却期</b>, 期间到达的残包一律忽略,
+ *     免得刚拆完又被同一批在途包重新建起来;</li>
+ *     <li>{@code NO_INTEREST}: 本地无人订阅这个 session, 直接丢弃且不再讨要 SETUP.</li>
+ * </ul>
+ * <p>
+ * 全部方法只由 <b>Receiver 单线程</b>调用, 因此内部的 map 与状态无需任何同步.
+ */
 @InternalApi
 public final class DataPacketDispatcher
 {

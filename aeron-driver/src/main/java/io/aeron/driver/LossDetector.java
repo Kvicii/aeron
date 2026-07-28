@@ -25,6 +25,22 @@ import static io.aeron.logbuffer.TermGapScanner.scanForGap;
  * Detecting and handling of gaps in a message stream.
  * <p>
  * Each detector only notifies a single run of a gap in a message stream.
+ * <p>
+ * <b>丢包检测器</b>, 由 DriverConductor 线程在 {@link PublicationImage#trackRebuild} 里驱动.
+ * 原理是比较两个位置: {@code rebuildPosition}（已连续重建到哪）与
+ * {@code hwmPosition}（收到过的最高位置）. 两者之间若存在帧长为 0 的空洞, 即是丢包.
+ * 换言之<b>丢包是"扫描 term 发现的洞", 而非靠序号统计推断</b>——term buffer 本身就是检测结构.
+ * <p>
+ * 关键设计是<b>一次只跟踪最前面的那个空洞</b>（类注释里的 "a single run of a gap"）:
+ * {@code active*} 三个字段记住当前正在追的空洞. 后面还有多少洞并不关心,
+ * 因为补上第一个之后重建位置才能前进, 那时再扫下一个. 这让状态恒定为 O(1),
+ * 无需维护空洞列表.
+ * <p>
+ * 发现空洞不会立即发 NAK, 而是经 {@link FeedbackDelayGenerator} 定一个延迟:
+ * 乱序到达的包在延迟内补齐就无需重传; 组播下延迟还带随机抖动,
+ * 避免众多接收者同时对同一段发 NAK 造成风暴.
+ * scan 只在空洞<b>变化时</b>（位置或长度与 active 不同）才重新激活计时,
+ * 因此同一个洞不会被反复上报.
  */
 public class LossDetector implements TermGapScanner.GapHandler
 {

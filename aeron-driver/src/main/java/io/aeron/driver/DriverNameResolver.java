@@ -57,6 +57,14 @@ import static org.agrona.BitUtil.CACHE_LINE_LENGTH;
 
 /**
  * Default {@link NameResolver} for the {@link MediaDriver}.
+ * <p>
+ * <b>去中心的名字解析</b>: 让 channel URI 里可以写逻辑名而不是写死 IP, 便于容器/云环境里节点漂移.
+ * 不依赖 DNS 或注册中心, 而是 driver 之间用 UDP <b>互相通告</b>(gossip 式):
+ * 每个 driver 周期性把"我叫什么、我在哪"发给已知邻居, 也把学到的条目转发出去;
+ * 从一个 bootstrap 邻居切入就能逐步认识整个集合.
+ * <p>
+ * 条目<b>带时效</b>, 长时间不再被通告就过期删除 —— 于是节点下线/换地址能自动收敛, 无需人工摘除.
+ * 邻居数与解析条目数都发布成计数器, 便于排障时确认"是不是没学到对方的地址".
  */
 final class DriverNameResolver implements UdpNameResolutionTransport.UdpFrameHandler, NameResolverAgent
 {

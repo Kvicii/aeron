@@ -46,6 +46,20 @@ import static io.aeron.CommonContext.UNTETHERED_LINGER_TIMEOUT_PARAM_NAME;
 import static io.aeron.CommonContext.UNTETHERED_RESTING_TIMEOUT_PARAM_NAME;
 import static io.aeron.CommonContext.UNTETHERED_WINDOW_LIMIT_TIMEOUT_PARAM_NAME;
 
+/**
+ * 把 channel URI 上的参数解析、校验成一份 publication 的<b>生效配置</b>(term 长度、MTU、linger、
+ * 初始位置、untethered 各超时、sparse/EOS 等), 是"用户写的 URI"到"driver 内部数值"的唯一入口.
+ * <p>
+ * 两件事最值得注意:
+ * <ul>
+ *     <li><b>缺省即取全局配置</b>: URI 没写的参数回落到 {@link Configuration}, 于是同一份 driver 配置
+ *     可被单条流按需覆盖;</li>
+ *     <li><b>{@code confirmMatch} 的复用校验</b>: 多个 publication 共享同一条 (channel, streamId) 流时,
+ *     后来者若在 URI 里显式要了与既有 log buffer 不同的 term 长度/MTU/初始位置, 直接抛异常 ——
+ *     因为 log buffer 已经按第一份参数建好了, 不可能中途改布局. 只校验"URI 里显式写了的"参数,
+ *     没写的视为接受既有值.</li>
+ * </ul>
+ */
 final class PublicationParams
 {
     static final long PROTOTYPE_VALUE_CORRELATION_ID = -2L;
@@ -285,6 +299,7 @@ final class PublicationParams
             " channel=" + newChannelUri;
     }
 
+    // 复用既有 log buffer 前的一致性校验: 逐项只在"URI 显式写了该参数"时比对, 不一致即抛(布局已定, 改不了)
     static void confirmMatch(
         final ChannelUri channelUri,
         final PublicationParams params,

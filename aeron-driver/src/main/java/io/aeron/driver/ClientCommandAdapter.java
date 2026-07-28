@@ -61,6 +61,16 @@ import static io.aeron.command.ControlProtocolEvents.TERMINATE_DRIVER;
 
 /**
  * Receives commands from Aeron clients and dispatches them to the {@link DriverConductor} for processing.
+ * <p>
+ * <b>driver 侧的命令入口</b>: 消费 CnC 文件里的 to-driver 环形缓冲(客户端由 {@code DriverProxy} 写入),
+ * 解码后分派给 {@link DriverConductor}. 用 flyweight 复用解码器, 每条命令只 wrap 不分配.
+ * <p>
+ * 订阅命令按 channel 前缀<b>三路分流</b>, 决定 driver 内部建什么资源:
+ * {@code aeron:ipc} → IPC 订阅(共享内存直连), {@code aeron-spy:} → spy 订阅(偷听本机发出的流),
+ * 其余 → 网络订阅(建 ReceiveChannelEndpoint 收 UDP).
+ * <p>
+ * 实现 {@code ControlledMessageHandler} 是为了能对单条命令返回 ABORT: 当 driver 内部背压
+ * (如 Sender/Receiver 命令队列满)时, 命令留在环形缓冲里下轮再处理, 而不是丢弃或阻塞.
  */
 final class ClientCommandAdapter implements ControlledMessageHandler
 {
@@ -161,6 +171,7 @@ final class ClientCommandAdapter implements ControlledMessageHandler
                     final int streamId = subscriptionMsgFlyweight.streamId();
                     final String channel = subscriptionMsgFlyweight.channel();
 
+                    // 按 channel 前缀三路分流: 同机共享内存 / 偷听本机发出的流 / 走网络
                     if (channel.startsWith(IPC_CHANNEL))
                     {
                         conductor.onAddIpcSubscription(channel, streamId, correlationId, clientId);

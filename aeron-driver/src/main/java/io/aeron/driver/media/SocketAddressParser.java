@@ -22,6 +22,14 @@ import org.agrona.Strings;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 
+/**
+ * Parser for endpoint address strings.
+ * <p>
+ * 解析 URI 里 {@code endpoint=}/{@code control=} 的地址串, 手写状态机逐字符扫描以覆盖几种形态:
+ * IPv4 的 {@code host:port}、<b>IPv6 的 {@code [::1]:port}</b>(方括号是为了把地址里的冒号与端口分隔符区分开)、
+ * 主机名(交 {@code NameResolver} 解析, 于是能配合 driver 的名字解析用逻辑名),
+ * 以及端口写 {@code 0} 表示"由 OS 分配临时端口"(随后可经 {@code resolvedEndpoint} 回读实际端口).
+ */
 class SocketAddressParser
 {
     @SuppressWarnings("JavadocVariable")

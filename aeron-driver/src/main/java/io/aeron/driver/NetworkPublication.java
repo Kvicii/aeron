@@ -136,6 +136,25 @@ class NetworkPublicationPadding3 extends NetworkPublicationSenderFields
 
 /**
  * Publication to be sent to connected subscribers.
+ * <p>
+ * driver 侧的发送对象, 与客户端的 {@link io.aeron.Publication} 是同一条流的两端:
+ * 那边往 log buffer 里写, 这边由 {@link Sender} 线程调用 {@link #send} 扫出数据发上网络.
+ * 二者<b>只通过共享内存的位置计数器协同</b>, 无任何消息往来.
+ * <p>
+ * <b>四个位置</b>是理解本类的关键, 从前到后:
+ * <ul>
+ *     <li>{@code producerPosition}: 应用已写入 log buffer 到哪（由客户端推进）;</li>
+ *     <li>{@code senderPosition}: 已发上网络到哪（本类推进）;</li>
+ *     <li>{@code senderLimit}: <b>流控上限</b>, 由 {@link FlowControl} 依据收到的 SM 算出,
+ *     发送不得越过它;</li>
+ *     <li>{@code publisherLimit}: 回馈给应用的写入上限, 越过即触发客户端的 BACK_PRESSURED.</li>
+ * </ul>
+ * 从 senderLimit 到 publisherLimit 这条链, 就是接收端的消费进度一路反压到应用线程的全过程.
+ * <p>
+ * {@link #send} 每轮做四件事: 必要时补发 SETUP（新接收者需要它才能建流）、
+ * 发数据、无数据可发时发心跳并让流控更新窗口、处理重传超时.
+ * <p>
+ * 心跳不是可选的: 接收端靠它维持连接判活, 也靠它在流空闲时获知发送端的当前位置.
  */
 public final class NetworkPublication
     extends NetworkPublicationPadding3
@@ -448,9 +467,12 @@ public final class NetworkPublication
      * @param termOffset at which the loss begins.
      * @param length     of the loss.
      */
+    // 收到 NAK: 接收端报告某段丢失, 请求重传
     public void onNak(final int termId, final int termOffset, final int length)
     {
         senderNaksReceived.incrementRelease();
+        // 交给 handler 去重与限速: 多播下多个接收者可能同时为**同一段**发 NAK,
+        // 逐个重传会造成 NAK 风暴, 故合并请求并施加延迟与带宽上限
         retransmitHandler.onNak(termId, termOffset, length, termBufferLength, mtuLength, flowControl, this);
     }
 
@@ -461,6 +483,7 @@ public final class NetworkPublication
      * @param srcAddress     that the setup message has come from.
      * @param conductorProxy to send messages back to the conductor.
      */
+    // 收到接收端的 Status Message —— **流控的输入**, 由 Sender 线程从控制通道读入后转来
     public void onStatusMessage(
         final StatusMessageFlyweight msg,
         final InetSocketAddress srcAddress,
@@ -469,6 +492,7 @@ public final class NetworkPublication
         final boolean isEos = END_OF_STREAM_FLAG == (msg.flags() & END_OF_STREAM_FLAG);
         final long timeNs = cachedNanoClock.nanoTime();
 
+        // EOS 标志表示对方正常关闭, 否则刷新其存活时间(SM 兼作接收者心跳)
         if (isEos)
         {
             livenessTracker.onRemoteClose(msg.receiverId());
@@ -497,6 +521,7 @@ public final class NetworkPublication
             hasReceivers = isLive;
         }
 
+        // 首次收到 SM 即认为连接建立, 此后不再补发 SETUP
         if (!hasInitialConnection)
         {
             hasInitialConnection = true;
@@ -504,6 +529,8 @@ public final class NetworkPublication
 
         timeOfLastStatusMessageNs = timeNs;
 
+        // SM 携带接收端的消费位置与窗口, 交给流控算出新的 senderLimit.
+        // 多播下多个接收者的 SM 会被策略聚合(取最小/最大/按 tag 筛选, 见各 FlowControl 实现)
         senderLimit.setRelease(flowControl.onStatusMessage(
             msg,
             srcAddress,
@@ -667,12 +694,14 @@ public final class NetworkPublication
         }
     }
 
+    // Sender 线程每轮对本 publication 调一次
     int send(final long nowNs)
     {
         final long senderPosition = this.senderPosition.get();
         final int activeTermId = computeTermIdFromPosition(senderPosition, positionBitsToShift, initialTermId);
         final int termOffset = (int)senderPosition & termLengthMask;
 
+        // 先补 SETUP: 接收端缺了它无法装配 Image(isSetupElicited 即对方主动讨要)
         if (!hasInitialConnection || isSetupElicited)
         {
             setupMessageCheck(nowNs, activeTermId, termOffset);
@@ -680,10 +709,13 @@ public final class NetworkPublication
 
         int bytesSent = sendData(nowNs, senderPosition, termOffset);
 
+        // **没发出数据才**发心跳: 有数据时数据本身就承担了保活
         if (0 == bytesSent)
         {
             bytesSent = heartbeatMessageCheck(nowNs, activeTermId, termOffset);
 
+            // 只有 spy 订阅而无网络接收者: 没有真实 SM 来推进窗口,
+            // 直接按 spy 的消费位置前进, 否则流会永久卡住
             if (spiesSimulateConnection && hasSpies && !hasReceivers)
             {
                 final long newSenderPosition = Math.max((long)MAX_SPY_POSITION_MH.getAcquire(this), senderPosition);
@@ -850,12 +882,15 @@ public final class NetworkPublication
         timeOfLastUpdateReceivers = timeNs;
     }
 
+    // 发一次数据
     private int sendData(final long nowNs, final long senderPosition, final int termOffset)
     {
         int bytesSent = 0;
         final long availableWindow = senderLimit.get() - senderPosition;
         if (availableWindow > 0)
         {
+            // 取两个上限的较小者: 流控窗口(接收端消费能力)与 MTU(链路单包上限),
+            // 因此每轮最多发一个 MTU
             final int scanLimit = (int)Math.min(availableWindow, mtuLength);
             final int activeIndex = indexByPosition(senderPosition, positionBitsToShift);
 
@@ -871,18 +906,22 @@ public final class NetworkPublication
                     timeOfLastDataOrHeartbeatNs = nowNs;
                     trackSenderLimits = true;
 
+                    // 位置推进量含 padding: 那段并不真的发出去, 但位置要跨过去(term 尾部填充)
                     bytesSent = available + padding(scanOutcome);
                     this.senderPosition.setRelease(senderPosition + bytesSent);
                 }
                 else
                 {
+                    // short send: socket 没能一次写完, 不推进位置, 下轮重发整段
                     shortSends.increment();
                 }
             }
             else if (available < 0)
             {
+                // 单帧比窗口还大, 这一轮发不出去
                 if (trackSenderLimits)
                 {
+                    // 只在状态翻转的那一次计数, 否则持续被卡住时每轮都会污染计数器
                     trackSenderLimits = false;
                     senderBpe.incrementRelease();
                     senderFlowControlLimits.incrementRelease();
@@ -891,6 +930,7 @@ public final class NetworkPublication
         }
         else if (trackSenderLimits)
         {
+            // 窗口为 0, 同样只在翻转时计一次背压
             trackSenderLimits = false;
             senderBpe.incrementRelease();
             senderFlowControlLimits.incrementRelease();

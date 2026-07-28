@@ -20,6 +20,14 @@ import java.util.concurrent.ThreadLocalRandom;
 /**
  * Feedback delay used for NAKs as well as for some retransmission use cases.
  * <p>
+ * <b>组播场景下抑制"反馈风暴"的退避算法</b>(RFC 5401): 一次丢包会让组内<b>所有</b>接收者几乎同时想发 NAK,
+ * 若都立刻发出, 发送方会被同一个洞的 N 份 NAK 淹没, 还会触发 N 次重传.
+ * <p>
+ * 做法是按组规模 {@code groupSize} 与 RTT 算出一个<b>随机退避窗口</b>, 各接收者错开发送;
+ * 谁先发出, 其他接收者(组播下也能看到这次重传)就取消自己的 NAK. 组越大退避窗口越宽,
+ * 于是无论 10 个还是 1000 个接收者, 发送方收到的 NAK 数量都维持在常数级.
+ * 与 {@code RetransmitHandler} 的 linger 静默期配合, 构成完整的重传抑制.
+ * <p>
  * Generates delay based on Optimal Multicast Feedback<br>
  * <a target="_blank" href="http://tools.ietf.org/html/rfc5401#page-13">http://tools.ietf.org/html/rfc5401#page-13</a>
  * <p>

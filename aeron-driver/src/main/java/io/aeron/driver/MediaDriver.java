@@ -152,8 +152,20 @@ import static org.agrona.concurrent.status.CountersReader.METADATA_LENGTH;
  * $ java -jar aeron-driver.jar
  * $ java -Doption=value -jar aeron-driver.jar
  * </code>
+ * <p>
+ * <b>Media Driver 的进程入口与装配现场</b>. 它本身不搬运数据, 只做三件事:
+ * 建好 CnC 文件与各类缓冲 → 构造 Conductor / Sender / Receiver 三个 Agent →
+ * <b>按 {@link ThreadingMode} 把它们编排到线程上</b>.
+ * <p>
+ * 编排是理解 driver 性能特性的关键: 多个 Agent 可以用 {@code NamedCompositeAgent} 合并成一个,
+ * 由一个 {@code AgentRunner}(一个线程)轮流驱动 —— 于是 DEDICATED(3 线程)、SHARED_NETWORK(2 线程)、
+ * SHARED(1 线程) 只是"怎么组合"的差别, Agent 代码本身完全不变. INVOKER 更进一步: 不起任何线程,
+ * 交给调用方自己的循环去 {@code invoke()}, 便于把 driver 嵌进已有的单线程事件循环里.
+ * <p>
+ * {@code launchEmbedded} 会随机化 aeron 目录名, 让同一台机器上多个内嵌 driver 互不冲突(测试常用).
  *
  * @see Configuration
+ * @see ThreadingMode
  */
 @Versioned
 public final class MediaDriver implements AutoCloseable
@@ -217,8 +229,10 @@ public final class MediaDriver implements AutoCloseable
             ctx.receiverProxy().receiver(receiver);
             ctx.senderProxy().sender(sender);
 
+            // 线程编排: 同一批 Agent, 靠 NamedCompositeAgent 合并 + AgentRunner 分配, 拼出四种线程模型
             switch (ctx.threadingMode())
             {
+                // 零线程: 全部合成一个 Agent 交给调用方的循环驱动(内嵌进已有事件循环时用)
                 case INVOKER:
                 {
                     sharedInvoker = new AgentInvoker(
@@ -235,6 +249,7 @@ public final class MediaDriver implements AutoCloseable
                     break;
                 }
 
+                // 单线程: 三个 Agent 合一, 最省 CPU, 但收发与管理互相排队, 延迟抖动最大
                 case SHARED:
                 {
                     sharedRunner = new AgentRunner(
@@ -252,6 +267,7 @@ public final class MediaDriver implements AutoCloseable
                     break;
                 }
 
+                // 双线程: 收发合一条线程(彼此紧邻、共享缓存), 管理独立一条 —— 中等负载的常用折中
                 case SHARED_NETWORK:
                 {
                     sharedNetworkRunner = new AgentRunner(

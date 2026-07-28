@@ -44,6 +44,17 @@ import static org.agrona.BitUtil.CACHE_LINE_LENGTH;
 
 /**
  * Encapsulates the polling of data {@link UdpChannelTransport}s using whatever means provides the lowest latency.
+ * <p>
+ * {@link io.aeron.driver.Receiver} 线程的<b>收包入口</b>: 从各数据 socket 读出 UDP 包,
+ * 按帧类型（DATA / PAD / SETUP / RTTM）分派给 {@link ReceiveChannelEndpoint} 的对应回调.
+ * <p>
+ * 收包策略是本类的要点: 传输数量不超过 {@code ITERATION_THRESHOLD} 时<b>直接逐个 recvfrom 轮询</b>,
+ * 超过才退回 {@code Selector}. 因为 selectNow 本身有固定开销（系统调用 + 就绪集合处理）,
+ * 传输很少时"挨个试着读一下"反而更快, 且延迟更可预测——这正是类注释里
+ * "whatever means provides the lowest latency" 的含义.
+ * <p>
+ * 接收缓冲区只有一个, 按缓存行对齐的堆外内存, 构造期分配后<b>全程复用</b>:
+ * 每个包读进来、分派、处理完即可覆盖, 收包路径上零分配.
  */
 public final class DataTransportPoller extends UdpTransportPoller
 {

@@ -24,6 +24,17 @@ import java.util.Map;
 
 /**
  * Subscription registration from a client used for liveness tracking.
+ * <p>
+ * driver 侧代表<b>"某个客户端订阅了某条流"</b>这层关系(与真正搬数据的 Image 分开), 三个子类对应三种来源:
+ * IPC / Spy(偷听本机发出的流) / Network. 客户端超时或关闭时, 靠它把相关 Image 一并解绑回收.
+ * <p>
+ * 几个影响行为的标志值得记住:
+ * <ul>
+ *     <li><b>tether</b>(默认 true): 该订阅是否参与流控. 非 tether 的慢订阅者<b>不会拖慢发布者</b> ——
+ *     落后太多就被踢出(之后可 rejoin), 用于"宁可丢数据也不能拖累主链路"的旁路消费者;</li>
+ *     <li><b>rejoin</b>: 流结束或被踢后是否自动重新加入;</li>
+ *     <li><b>group</b>: 是否按组播语义处理("即使暂时没有接收者也认为已连接").</li>
+ * </ul>
  */
 public abstract class SubscriptionLink implements DriverManagedResource
 {

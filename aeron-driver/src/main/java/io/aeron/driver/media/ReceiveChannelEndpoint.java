@@ -113,6 +113,20 @@ abstract class ReceiveChannelEndpointRhsPadding extends ReceiveChannelEndpointHo
 /**
  * Aggregator of multiple subscriptions onto a single transport channel for the receiving of data and setup frames
  * plus sending status and NAK frames.
+ * <p>
+ * 接收端的<b>通道端点</b>, 与发送端的 {@link SendChannelEndpoint} 镜像对称:
+ * 一个 channel URI 一个实例、一个 socket, 同 channel 上的多个订阅按 refCount 共用它.
+ * <p>
+ * 数据方向相反, 控制方向也相反: 这里<b>收</b> DATA/SETUP/RTTM, <b>发</b> SM/NAK/错误帧.
+ * 收到的包一律先交给 {@link io.aeron.driver.DataPacketDispatcher} 按 (streamId, sessionId) 路由.
+ * <p>
+ * 各类出站控制帧的缓冲区与 flyweight 都是<b>构造期各建一个并复用</b>（smBuffer、nakBuffer 等）:
+ * 这些帧定长且发送频繁, 复用避免了每次发送的分配.
+ * <p>
+ * 热字段被前后 padding 包围独占缓存行——本端点被 Receiver 与 Conductor 两个线程触及.
+ * <p>
+ * {@code receiverId} 用于在<b>多个接收者共用同一组播地址</b>时区分回包归属:
+ * 发送端据此知道某条 SM 来自哪个接收者, 组播流控（如 min/tagged 策略）才能逐个跟踪它们.
  */
 public class ReceiveChannelEndpoint extends ReceiveChannelEndpointRhsPadding
 {

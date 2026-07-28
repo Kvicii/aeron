@@ -68,6 +68,25 @@ import static org.agrona.collections.Hashing.compoundKey;
  * Aggregator of multiple {@link NetworkPublication}s onto a single transport channel for the
  * sending of data and setup frames plus the receiving of status and NAK frames.
  */
+/**
+ * 发送端的<b>通道端点</b>: 一个 channel URI 对应一个实例, 持有唯一的 UDP socket.
+ * 同一 channel 上的多条流（不同 streamId 的 {@link io.aeron.driver.NetworkPublication}）
+ * <b>共用</b>这一个 socket, 按 refCount 管理生命周期——这是"端点聚合"的含义,
+ * 也避免了每条流各开一个 socket 的文件描述符与内核开销.
+ * <p>
+ * 与接收端的 {@code ReceiveChannelEndpoint} 镜像对称: 那边收数据发控制包, 这边发数据收控制包.
+ * 本端点收到的是 SM 与 NAK, 按 (sessionId, streamId) 查表分发给对应的 NetworkPublication.
+ * <p>
+ * 发送分三种模式, 由 {@code multiSndDestination} 是否为 null 区分:
+ * <ul>
+ *     <li><b>单播/组播</b>: socket 已 connect 到固定地址, 直接 write, 最快;</li>
+ *     <li><b>MDC</b>（多目的地转发）: 交给 {@code multiSndDestination} 逐个目的地发送,
+ *     一次 offer 由此扇出到多个接收者——Aeron Cluster 的日志复制正是靠它做到 O(1) 广播.</li>
+ * </ul>
+ * <p>
+ * {@code PortUnreachableException} 被<b>刻意忽略</b>: UDP 下对端未监听会触发 ICMP 端口不可达,
+ * 但接收者随时可能上线, 把它当错误处理会让正常的"尚未启动"场景噪声满天.
+ */
 public class SendChannelEndpoint extends UdpChannelTransport
 {
     static final long DESTINATION_TIMEOUT = TimeUnit.SECONDS.toNanos(5);

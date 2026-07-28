@@ -41,6 +41,17 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
 
 /**
  * Encapsulation of a stream used directly between publishers and subscribers for IPC over shared memory.
+ * <p>
+ * <b>同机进程间(IPC)的流</b>: 与 {@code NetworkPublication} 并列, 但走的是"没有网络"的极简路径 ——
+ * 发布者写共享内存 log buffer, 订阅者直接从同一块内存读, <b>Sender/Receiver 线程完全不参与</b>,
+ * 也没有 SETUP/SM/NAK 这套线协议(数据从没离开过内存, 不会丢包, 自然不需要重传与流控协商).
+ * <p>
+ * 于是背压只剩一件事, 由 DriverConductor 每轮在 {@code updatePublisherPositionAndLimit} 里算:
+ * <b>publisherLimit = 最慢订阅者位置 + termWindowLength</b> —— 发布者最多领先最慢的消费者一个窗口,
+ * 从而保证还没被读走的数据不会被覆盖. 这和网络路径靠 SM 反馈算 senderLimit 是同一个思想的内存版.
+ * <p>
+ * 状态机 ACTIVE → DRAINING → LINGER → DONE 与网络侧同构: 发布者走后先让订阅者把残余读完(DRAINING),
+ * 再留一段 linger 供晚到的订阅者, 最后才回收 log buffer.
  */
 public final class IpcPublication implements DriverManagedResource, Subscribable
 {
@@ -426,6 +437,7 @@ public final class IpcPublication implements DriverManagedResource, Subscribable
         }
     }
 
+    // IPC 的背压全部在这里算(由 DriverConductor 每轮调): 发布者最多领先最慢订阅者一个窗口
     int updatePublisherPositionAndLimit()
     {
         int workCount = 0;
@@ -440,6 +452,7 @@ public final class IpcPublication implements DriverManagedResource, Subscribable
                 long minSubscriberPosition = Long.MAX_VALUE;
                 long maxSubscriberPosition = consumerPosition;
 
+                // 一趟扫出最慢与最快: 最慢的决定发布者上限(木桶), 最快的推进 consumerPosition(用于回收判定)
                 for (final ReadablePosition subscriberPosition : subscriberPositions)
                 {
                     final long position = subscriberPosition.getVolatile();
@@ -453,14 +466,16 @@ public final class IpcPublication implements DriverManagedResource, Subscribable
                 }
 
                 final long newLimitPosition = minSubscriberPosition + termWindowLength;
+                // tripLimit 是滞回闸: 消费者前进不到 tripGain 就不更新 limit, 免得每轮都写一次共享内存计数器
                 if (newLimitPosition >= tripLimit)
                 {
-                    cleanBufferTo(minSubscriberPosition);
+                    cleanBufferTo(minSubscriberPosition);  // 顺带把已被所有人读过的区域清零, 供后续 term 轮转复用
                     publisherLimit.setRelease(newLimitPosition);
                     tripLimit = newLimitPosition + tripGain;
                     workCount = 1;
                 }
             }
+            // 一个订阅者都没有: 把 limit 收回到已消费位置, 发布者写满一窗后就会被背压挡住
             else if (publisherLimit.get() > consumerPosition)
             {
                 tripLimit = consumerPosition;

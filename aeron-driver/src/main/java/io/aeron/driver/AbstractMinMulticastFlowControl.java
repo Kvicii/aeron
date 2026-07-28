@@ -65,6 +65,19 @@ abstract class AbstractMinMulticastFlowControlRhsPadding extends AbstractMinMult
  * <p>
  * Tracking of receivers is done as long as they continue to send Status Messages. Once SMs stop, the receiver tracking
  * for that receiver will time out after a given number of nanoseconds.
+ * <p>
+ * <b>组播"木桶"流控的基类</b>: 发送速度由<b>最慢的那个接收者</b>决定(取所有被跟踪接收者位置的最小值),
+ * 与之相对的是 {@code MaxMulticastFlowControl}(跟最快的走, 慢的自己丢数据).
+ * <p>
+ * 几个关键设计:
+ * <ul>
+ *     <li><b>只跟踪"发过 SM 的"接收者</b>, 且长时间不发 SM 就超时移出 —— 否则一个挂掉的接收者会
+ *     永久把整组的发送速度拖到 0;</li>
+ *     <li><b>SETUP 保护期</b>: 流刚建立时还没人上报位置, 此时不能按"最小值=0"卡死, 需要一段宽限;</li>
+ *     <li><b>如何界定"一组"由子类决定</b>: {@code MinMulticastFlowControl} 跟踪所有接收者,
+ *     {@code TaggedMulticastFlowControl} 只认 group tag 匹配的那些(于是可以只让关键副本参与流控);</li>
+ *     <li>热字段被前后 padding 包围独占缓存行 —— 它在 Sender 线程的每次发送路径上被读.</li>
+ * </ul>
  */
 public abstract class AbstractMinMulticastFlowControl
     extends AbstractMinMulticastFlowControlRhsPadding

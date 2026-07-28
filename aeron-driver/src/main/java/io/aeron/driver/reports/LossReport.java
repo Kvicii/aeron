@@ -23,6 +23,12 @@ import static org.agrona.BitUtil.*;
 /**
  * A report of loss events on a message stream.
  * <p>
+ * <b>丢包账本</b>: 按 (session, stream, channel, source) 聚合, 记录累计丢失字节数、丢包次数与首末时间.
+ * 写在<b>内存映射文件</b>里, 于是 {@code LossStat} 之类的工具能另起进程读, 且 driver 崩溃后记录仍在 ——
+ * 排查"到底是哪条流、从哪个源、什么时候开始丢的"靠它.
+ * <p>
+ * 注意它是<b>聚合</b>而非逐次记录: 同一条流的持续丢包只占一条记录、累加计数, 因此不会因丢包暴涨而写爆文件.
+ * <p>
  * The provided {@link AtomicBuffer} can wrap a memory-mapped file so logging can be out of process. This provides
  * the benefit that if a crash or lockup occurs then the log can be read externally without loss of data.
  * <p>

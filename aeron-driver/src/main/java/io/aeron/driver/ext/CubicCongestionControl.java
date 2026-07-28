@@ -49,6 +49,15 @@ import static io.aeron.driver.CongestionControl.packOutcome;
  * {@code B} = multiplicative decrease (default 0.2)
  * <p>
  * at MTU=4K, max window=128KB (w_max = 32 MTUs), then K ~= 2.5 seconds.
+ * <p>
+ * <b>接收侧</b>的 CUBIC 拥塞控制(与发送侧的 FlowControl 分工不同: 这里动态调的是<b>接收窗口</b>,
+ * 算出的窗口写进 SM 发回发送方, 再由对方的流控换算成 senderLimit).
+ * 默认策略是 {@code StaticWindowCongestionControl}(固定窗口、零开销), 只有在跨广域网这类
+ * 真会拥塞的链路上才需要换成 cubic, 通过 channel URI 的 {@code cc=cubic} 启用.
+ * <p>
+ * 曲线的三段行为: 丢包后窗口乘性减小到 {@code w_max*(1-B)}, 随后按三次曲线回升 ——
+ * 先<b>凹</b>着快速逼近丢包前的 {@code w_max}(快速恢复), 在 {@code w_max} 附近<b>压平</b>(谨慎试探),
+ * 越过后转<b>凸</b>着加速探测更大带宽. 与时间 T 相关而与 RTT 无关, 因此不同 RTT 的流之间较公平.
  */
 public class CubicCongestionControl implements CongestionControl
 {
