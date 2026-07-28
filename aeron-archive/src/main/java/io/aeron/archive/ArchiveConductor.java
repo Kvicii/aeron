@@ -115,6 +115,22 @@ import static java.nio.file.StandardOpenOption.WRITE;
 import static org.agrona.AsciiEncoding.digitCount;
 import static org.agrona.concurrent.status.CountersReader.METADATA_LENGTH;
 
+/**
+ * Archive 的<b>总调度中枢</b>(单写入者 conductor): 继承 {@link SessionWorker}, 是抽象基类,
+ * 有 SharedMode / DedicatedMode 两个子类(区别在录制/回放会话跑在本线程还是各自专属线程).
+ * <p>
+ * 职责三块:
+ * <ul>
+ *     <li>受理控制协议请求(startRecording/startReplay/truncate/...): 校验 + 读写 {@link Catalog} + 回响应,
+ *     并据请求创建 {@code RecordingSession}/{@code ReplaySession}/{@code ReplicationSession};</li>
+ *     <li>持有并维护 {@link Catalog}(录制元数据账本), 是它唯一的写入者;</li>
+ *     <li>用 doWork 的 duty cycle 驱动上述会话与自身.</li>
+ * </ul>
+ * <p>
+ * 反复出现的 {@code taskQueue} 是关键手法: 有些动作(如订阅到达新 image 的回调)在<b>别的线程</b>触发,
+ * 但创建会话、动 Catalog 必须回到 conductor 单线程做, 故先把动作包成 Runnable 排队, 由 doWork 里的
+ * runTasks 在本线程执行 —— 保住单写入者不变量.
+ */
 abstract class ArchiveConductor
     extends SessionWorker<Session>
     implements UnavailableImageHandler, UnavailableCounterHandler
@@ -134,6 +150,7 @@ abstract class ArchiveConductor
 
     private final RecordingSummary recordingSummary = new RecordingSummary();
     private final ControlRequestDecoders decoders = new ControlRequestDecoders();
+    // 延迟任务队列: 别的线程想让 conductor 做的事(建会话等)包成 Runnable 排这里, 由 doWork 回本线程执行(见类注释)
     private final ArrayDeque<Runnable> taskQueue = new ArrayDeque<>();
     private final Long2ObjectHashMap<ReplaySession> replaySessionByIdMap = new Long2ObjectHashMap<>();
     private final Long2ObjectHashMap<RecordingSession> recordingSessionByIdMap = new Long2ObjectHashMap<>();
@@ -367,6 +384,7 @@ abstract class ArchiveConductor
             }
         }
 
+        // duty cycle: 收控制请求 → 查回放令牌 → 驱动内嵌的 driver conductor → 跑延迟任务 → 最后 super 推进各会话
         workCount += controlSessionAdapter.poll();
 
         workCount += checkReplayTokens(nowNs);
@@ -508,6 +526,7 @@ abstract class ArchiveConductor
         controlSession.sendOkResponse(correlationId, ctx.archiveId());
     }
 
+    // 起录制: 按 (streamId, channel) 去重订阅一条流; image 到达时才真正建 RecordingSession(延迟进 taskQueue)
     void startRecording(
         final long correlationId,
         final int streamId,
@@ -516,6 +535,7 @@ abstract class ArchiveConductor
         final String originalChannel,
         final ControlSession controlSession)
     {
+        // 先卡并发上限与磁盘余量, 不满足直接回错
         if (recordingSessionByIdMap.size() >= ctx.maxConcurrentRecordings())
         {
             final String msg = "max concurrent recordings reached " + ctx.maxConcurrentRecordings();
@@ -537,9 +557,11 @@ abstract class ArchiveConductor
             if (null == oldSubscription)
             {
                 final String strippedChannel = strippedChannelBuilder(channelUri).build();
+                // 本地源 + UDP: 用 spy 订阅"偷听"本机发出的流, 免去发到网络再收回来的一圈
                 final String channel = sourceLocation == SourceLocation.LOCAL && channelUri.isUdp() ?
                     SPY_PREFIX + strippedChannel : strippedChannel;
 
+                // image 到达的回调在别的线程触发: 只把"建录制会话"排进 taskQueue, 真正创建回 conductor 线程做
                 final AvailableImageHandler handler = (image) -> taskQueue.addLast(() -> startRecordingSession(
                     controlSession, correlationId, strippedChannel, originalChannel, image, autoStop));
 
@@ -741,6 +763,7 @@ abstract class ArchiveConductor
     }
 
     @SuppressWarnings("MethodLength")
+    // 起回放: 校验后据录制元数据算出回放区间, 建 ReplaySession. limitPositionCounter 非空即"跟着录制边录边放"(live replay)
     void startReplay(
         final long correlationId,
         final long recordingId,
@@ -766,6 +789,7 @@ abstract class ArchiveConductor
             return;
         }
 
+        // 未显式给上界时, 若该录制仍在进行, 就把它的实时录制位置当上界 —— 于是回放能追着录制走(live replay)
         Counter replayLimitPositionCounter = limitPositionCounter;
         if (null == replayLimitPositionCounter)
         {
@@ -918,6 +942,7 @@ abstract class ArchiveConductor
         numActiveReplays--;
     }
 
+    // 真正创建 ReplaySession 并挂到 replayer. replaySessionId 高 32 位=自增 replayId、低 32 位=publication 的 sessionId
     void newReplaySession(
         final long correlationId,
         final long recordingId,
@@ -973,6 +998,7 @@ abstract class ArchiveConductor
         ctx.replaySessionCounter().incrementRelease();
     }
 
+    // 有界回放: 与 startReplay 同, 但额外受一个 limit 计数器约束、回放不越过某位置(集群热备、快照读取用)
     void startBoundedReplay(
         final long correlationId,
         final long recordingId,

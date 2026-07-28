@@ -25,6 +25,14 @@ import io.aeron.logbuffer.BufferClaim;
 import org.agrona.CloseHelper;
 import org.agrona.ExpandableArrayBuffer;
 
+/**
+ * Publishes recording progress events on a separate stream.
+ * <p>
+ * 把录制的开始/进展/结束<b>广播</b>到一条独立的事件流上 —— 与"谁发的请求谁收响应"的控制流不同,
+ * 这里是<b>发布订阅</b>: 任何关心录制状态的旁观者(监控、下游触发器)都能订阅, 不必先与 archive 建控制会话.
+ * <p>
+ * 进展事件按位置去重后才发, 避免高频录制把事件流刷爆.
+ */
 class RecordingEventsProxy implements AutoCloseable
 {
     private static final int SEND_ATTEMPTS = 3;

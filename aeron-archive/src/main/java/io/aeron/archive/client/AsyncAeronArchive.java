@@ -28,6 +28,13 @@ import org.agrona.DirectBuffer;
 
 import static io.aeron.archive.client.ControlResponsePoller.FRAGMENT_LIMIT;
 
+/**
+ * Non-blocking variant of the archive client.
+ * <p>
+ * {@link AeronArchive} 的<b>非阻塞版本</b>: 同样的控制协议, 但每个操作拆成"发起 + 轮询领取结果"两步,
+ * 调用线程绝不自旋等待. 单线程事件循环(集群共识模块、自研 Agent)里必须用这种形态 ——
+ * 那里停下来等 archive 回执会连带卡住整个 duty cycle.
+ */
 final class AsyncAeronArchive implements AutoCloseable
 {
     private final ControlledFragmentAssembler fragmentAssembler = new ControlledFragmentAssembler(this::onFragment);

@@ -19,6 +19,16 @@ import org.agrona.CloseHelper;
 import org.agrona.concurrent.AgentInvoker;
 import org.agrona.concurrent.CountedErrorHandler;
 
+/**
+ * Archive conductor that runs recording and replay sessions on the conductor thread.
+ * <p>
+ * <b>共享线程模式</b>: 录制、回放、控制请求全在 conductor 一条线程上轮流跑, 与
+ * {@code DedicatedModeArchiveConductor} 相对. 因为没有跨线程交接, 会话可以<b>直接 close</b> ——
+ * 不需要 closeQueue 那套绕行.
+ * <p>
+ * 省线程但会互相排队: 一次大回放的读盘会挤占控制请求的响应. 低负载或资源受限时用它,
+ * 追求吞吐与隔离时用 DEDICATED.
+ */
 final class SharedModeArchiveConductor extends ArchiveConductor
 {
     private AgentInvoker replayerAgentInvoker;

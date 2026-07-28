@@ -50,6 +50,13 @@ import static org.agrona.concurrent.status.CountersReader.*;
  *  |                                                               |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * 录制进度<b>发布在共享内存计数器</b>里, 而不是靠问答 —— 于是任何进程(集群共识模块、ReplayMerge、
+ * 排障工具)都能零成本、无锁地读到"这条录制已经落盘到哪个位置", 这是很多机制的基础:
+ * live replay 拿它当上界、集群拿它判断快照是否录完、ReplayMerge 拿它算追赶目标.
+ * <p>
+ * <b>计数器存在本身即"正在录制"</b>: 录制停止时计数器被回收, 因此 {@code isActive} 既要比对 recordingId
+ * 也要确认计数器还在(见各处 {@code RecordingPos.isActive} 的用法).
  */
 public final class RecordingPos
 {

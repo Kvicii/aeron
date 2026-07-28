@@ -46,6 +46,17 @@ import static io.aeron.archive.Archive.Configuration.LIVENESS_TIMEOUT_MS;
 
 /**
  * Used to mark the presence of a running {@link Archive} in a directory to guard it.
+ * <p>
+ * Archive 的<b>存活标记与自述文件</b>(与 cluster 的 {@code ClusterMarkFile} 同一套路,mmap 到磁盘):
+ * <ul>
+ *     <li><b>互斥守卫</b>:防两个 Archive 实例误用同一目录——{@code describe}/{@code pid} 命令读它认出
+ *     "谁在用这个目录、进程号多少";</li>
+ *     <li><b>判活</b>:Archive 周期性刷新活动时间戳,监控/运维据此判断进程是否还活着(卡死时进程在但戳不动);</li>
+ *     <li><b>自述</b>:记录各控制通道、流 id 等配置,让工具无需额外配置即可连上或检查这个 archive;</li>
+ *     <li>尾部一段 {@code DistinctErrorLog} 错误缓冲——{@code ArchiveTool errors} 就是读这里,
+ *     错误按"去重+计数+首末时间"存,高频重复错不会撑爆。</li>
+ * </ul>
+ * 因此 archive 目录里 mark file 在不在、戳新不新,是排障第一眼要看的。
  */
 public class ArchiveMarkFile implements AutoCloseable
 {

@@ -28,6 +28,15 @@ import static io.aeron.archive.codecs.RecordingSignal.DELETE;
 import static org.agrona.AsciiEncoding.digitCount;
 import static org.agrona.AsciiEncoding.parseLongAscii;
 
+/**
+ * Session for deleting recording segment files in the background.
+ * <p>
+ * 删段文件<b>做成一个 Session 分期执行</b>, 而不是在控制请求里同步删完: 一次 purge/truncate 可能涉及
+ * 成百上千个文件, 同步删会把 conductor 线程卡住数秒, 期间所有录制与回放都停摆.
+ * <p>
+ * 做法是先把文件<b>改名加 {@code .del} 后缀</b>(瞬间完成, 逻辑上已删除、不会再被回放读到),
+ * 再由本会话每轮删几个真正落地. 崩溃后残留的 {@code .del} 文件在下次启动时清理.
+ */
 class DeleteSegmentsSession implements Session
 {
     private final long recordingId;

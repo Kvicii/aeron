@@ -22,6 +22,14 @@ import org.agrona.concurrent.status.AtomicCounter;
 
 import java.util.concurrent.CountDownLatch;
 
+/**
+ * <b>专用线程模式</b>的 archive conductor: 录制与回放各跑在<b>自己的线程</b>(Recorder / Replayer 两个
+ * 内部 {@code SessionWorker}), conductor 线程只管控制请求与调度. 与之相对的 SharedMode 把三者塞进一个线程.
+ * <p>
+ * 代价是跨线程交接: conductor 建好会话后经队列 {@code send} 给对应工作线程; 会话结束时工作线程<b>不能直接关</b>,
+ * 而是 offer 进 {@code closeQueue}, 由 conductor 线程排空后真正 close —— 因为 Catalog 与资源回收是
+ * conductor 独占的(单写入者). 队列满时自旋 yield 并计错误数, 不丢会话.
+ */
 final class DedicatedModeArchiveConductor extends ArchiveConductor
 {
     private static final int COMMAND_LIMIT = 10;
@@ -202,6 +210,7 @@ final class DedicatedModeArchiveConductor extends ArchiveConductor
         /**
          * {@inheritDoc}
          */
+        // 录制线程不直接关会话: 排进 closeQueue 交 conductor 线程做(资源回收与 Catalog 归 conductor 独占)
         protected void closeSession(final RecordingSession session)
         {
             while (!closeQueue.offer(session))

@@ -19,6 +19,11 @@ import static java.util.Arrays.copyOf;
 
 /**
  * {@code CatalogIndex} maps recording id to its position in the catalog file.
+ * <p>
+ * Catalog 记录是<b>变长</b>的, 无法按 id 直接算偏移, 于是用这个内存索引把 recordingId 映射到文件偏移.
+ * 用一个扁平的 {@code long[]} 存 [id, offset] 交替的<b>有序</b>序列 —— 而非 HashMap:
+ * 既避免装箱与指针跳转(缓存友好), 又因为 id 单调递增而可以直接二分查找;
+ * 追加新记录只是往尾部写两个 long. Catalog 的 {@code findLast} 倒序扫的就是这个数组.
  */
 final class CatalogIndex
 {

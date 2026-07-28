@@ -45,6 +45,18 @@ import static io.aeron.CommonContext.IPC_CHANNEL;
  * NOTE: Merging is only supported with UDP streams.
  * <p>
  * NOTE: ReplayMerge is not threadsafe and should <b>not</b> be used with a shared {@link AeronArchive} client.
+ * <p>
+ * <b>把"历史回放"无缝接到"实时流"上</b>, 让消费者拿到一条从任意历史位置开始、不断流也不重复的完整流.
+ * 这是 Aeron 里极精巧的一处设计, 关键在于: <b>同一个 {@link Subscription} 可以同时挂多个 destination</b>.
+ * <ul>
+ *     <li><b>REPLAY</b>: 请 Archive 把历史数据 replay 到本订阅的 replay destination;</li>
+ *     <li><b>CATCHUP</b>: 一边消费 replay, 一边追 {@code nextTargetPosition}(集群/录制的当前位置);</li>
+ *     <li><b>ATTEMPT_LIVE_JOIN</b>: 追近后<b>先把 live destination 也加上</b> —— 此刻两条通道同时往这个
+ *     订阅灌数据, 但它们承载的是<b>同一条流的同一批位置</b>, 位置重叠部分天然幂等(term 按位置写回, 重复即覆盖同值);</li>
+ *     <li>等 live 侧也接上并追平, 才停掉 replay、摘掉 replay destination → <b>MERGED</b>.</li>
+ * </ul>
+ * <b>先加后减</b>的顺序是不丢帧的关键: 若先停 replay 再加 live, 中间空档的数据就永远丢了.
+ * (Cluster 的 follower 追赶用的是同一套思路, 见 Election.FOLLOWER_CATCHUP.)
  */
 public final class ReplayMerge implements AutoCloseable
 {
@@ -448,6 +460,7 @@ public final class ReplayMerge implements AutoCloseable
         if (null != image)
         {
             final long position = image.position();
+            // 追平了目标位置 → 去试着接入 live; 否则只要还在前进就刷新进度时间戳(卡住不动会触发超时判定失败)
             if (position >= nextTargetPosition)
             {
                 timeOfLastProgressMs = nowMs;
@@ -493,6 +506,7 @@ public final class ReplayMerge implements AutoCloseable
                 if (null != image)
                 {
                     final long position = image.position();
+                    // 第一步: 离 live 够近了就把 live destination 加上, 此后两条通道并行灌同一个订阅(重叠幂等)
                     if (shouldAddLiveDestination(position))
                     {
                         subscription.asyncAddDestination(liveDestination);
@@ -500,6 +514,7 @@ public final class ReplayMerge implements AutoCloseable
                         positionOfLastProgress = position;
                         isLiveAdded = true;
                     }
+                    // 第二步: live 已接上且追平, 才停 replay 并摘掉 replay destination —— 必须"先加后减"才不丢帧
                     else if (shouldStopAndRemoveReplay(position))
                     {
                         subscription.asyncRemoveDestination(replayDestination);

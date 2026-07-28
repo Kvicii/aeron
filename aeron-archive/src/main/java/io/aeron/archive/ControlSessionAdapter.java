@@ -29,6 +29,18 @@ import org.agrona.collections.Long2ObjectHashMap;
 
 import static io.aeron.CommonContext.RESPONSE_CORRELATION_ID_PARAM_NAME;
 
+/**
+ * Archive 控制协议的<b>解码分发器</b>: 从控制订阅上收到 SBE 编码的请求, 按 templateId
+ * 分派到 {@link ArchiveConductor} 的对应处理方法（startRecording / startReplay / replicate /
+ * listRecordings ...）.
+ * <p>
+ * 每种请求各有一个 flyweight decoder, 全部<b>构造期建好并复用</b>, 每条消息只 wrap 不分配 ——
+ * 这是 Aeron 里 SBE 解码的固定手法.
+ * <p>
+ * 第一条消息必然是 ConnectRequest, 由它创建 {@link ControlSession}; 此后的请求都按
+ * controlSessionId 找到已有会话再转交. 找不到会话的请求直接丢弃 ——
+ * 可能来自已超时清理的旧会话.
+ */
 class ControlSessionAdapter implements FragmentHandler
 {
     private static final int FRAGMENT_LIMIT = 10;

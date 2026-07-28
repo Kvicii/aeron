@@ -38,6 +38,17 @@ import static java.nio.ByteOrder.LITTLE_ENDIAN;
 import static java.nio.channels.FileChannel.MapMode.READ_ONLY;
 import static java.nio.file.StandardOpenOption.READ;
 
+/**
+ * Reads recorded data from segment files for replay.
+ * <p>
+ * <b>回放的读盘侧</b>: 把录制落在磁盘上的 segment 文件按位置读回内存, 交给 {@code ReplaySession} 发出.
+ * <p>
+ * 录制是<b>按 term 原样落盘</b>的 —— 文件里就是一帧帧带完整帧头的数据, 与内存里的 term buffer 布局一致.
+ * 因此回放不需要"反序列化", 只要按 position 算出"第几个 segment 文件、文件内什么偏移", mmap 过去直接读,
+ * 连帧头都能原样复用(仅 sessionId/streamId 被改写). 这是 Archive 回放能做到接近线速的原因.
+ * <p>
+ * 一个 segment 读完自动滚到下一个文件; 遇到没写满的最后一段(录制仍在进行)则按当前 stopPosition 收住.
+ */
 class RecordingReader implements AutoCloseable
 {
     private static final EnumSet<StandardOpenOption> FILE_OPTIONS = EnumSet.of(READ);

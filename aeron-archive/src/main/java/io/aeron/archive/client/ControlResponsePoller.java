@@ -28,6 +28,12 @@ import java.util.Objects;
 
 /**
  * Encapsulate the polling and decoding of archive control protocol response messages.
+ * <p>
+ * <b>Archive 控制协议的接收端</b>(与 {@code ArchiveProxy} 发送端配对): 从 control-response 流轮询响应,
+ * 解出 correlationId / 结果码 / relevantId(如新建的 recordingId、replaySessionId)供调用方按 id 配对.
+ * <p>
+ * 它只解码不解释 —— "这条响应属于我刚发的哪个请求""要不要重试"由上层({@code AeronArchive} 的同步等待,
+ * 或集群里自己驱动的异步状态机)判断. 这层分离让同一套控制协议既能同步用也能异步用.
  */
 public final class ControlResponsePoller
 {

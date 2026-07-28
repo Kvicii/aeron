@@ -25,6 +25,31 @@ import static io.aeron.archive.client.AeronArchive.NULL_POSITION;
 
 /**
  * Consumes an {@link Image} and records data to file using a {@link RecordingWriter}.
+ * <p>
+ * 一次<b>录制</b>的过程对象: 订阅一条流的 {@link Image}, 把字节落盘成 segment 文件.
+ * 这是 Aeron Cluster "日志持久化 = Archive 录制"的实际落点 ——
+ * cluster 的 {@code LogPublisher} 往日志流里 offer, 本会话在旁把它录下来,
+ * 共识层因此几乎不写存储代码.
+ * <p>
+ * <b>零拷贝的关键在 {@code image.blockPoll}</b>（而非逐条 poll）:
+ * 它一次划出一整块<b>只含完整帧</b>的连续区间, 直接交给 {@link RecordingWriter} 写文件,
+ * 中途不解析、不复制、不分配. 见 {@code TermBlockScanner} 的块扫描约束.
+ * <p>
+ * 状态机四态:
+ * <ul>
+ *     <li>{@code INIT}: 建 segment 文件与映射, 完成后通报 recording started;</li>
+ *     <li>{@code RECORDING}: 稳态, 每轮 blockPoll 一块并推进 recordingPosition 计数器;</li>
+ *     <li>{@code INACTIVE}: 流结束（EOS 或 Image 关闭）或出错, 准备收尾;</li>
+ *     <li>{@code STOPPED}: 终态, 可被 SessionWorker 回收.</li>
+ * </ul>
+ * <p>
+ * {@code position} 计数器是<b>对外的唯一进度信号</b>: 写进共享内存后, cluster 侧的
+ * {@code appendPosition}、复制方的进度观察（{@code RecordingReplication.pollDstRecordingPosition}）
+ * 都读它. 因此它必须在数据真正落盘之后才推进 —— 代码里正是先 write 后 setRelease.
+ * <p>
+ * 出错不抛给上层而是转 INACTIVE 并记下 errorMessage/errorCode: 录制失败是<b>业务结果</b>
+ * 而非程序缺陷, 要作为控制响应回给客户端, 让它决定重试还是放弃.
+ * 唯一例外是 {@code init()} 里的失败 —— 那时连文件都没建起来, 直接上抛.
  */
 class RecordingSession implements Session
 {
@@ -229,15 +254,21 @@ class RecordingSession implements Session
         return 1;
     }
 
+    // 录制的稳态一轮
     private int record()
     {
         try
         {
+            // blockPoll 一整块直接落盘: 不解析、不复制、不分配
             final int workCount = image.blockPoll(recordingWriter, blockLengthLimit);
             if (workCount > 0)
             {
+                // setRelease 必须在 write **之后**: 该计数器是外界判断"数据已持久化到哪"的
+                // 唯一依据, 先发布后写会让复制方/cluster 读到尚未落盘的位置
                 this.position.setRelease(recordingWriter.position());
             }
+            // 没数据可读时才判流是否终结, 顺序不能反 ——
+            // 流关闭后缓冲里可能仍有未读完的数据, 先判关闭会丢掉最后一段
             else if (image.isEndOfStream() || image.isClosed())
             {
                 state(
@@ -247,9 +278,11 @@ class RecordingSession implements Session
 
             if (null != recordingEventsProxy)
             {
+                // 按位置去重, 只在真正前进时才发
                 final long recordedPosition = recordingWriter.position();
                 if (progressEventPosition < recordedPosition)
                 {
+                    // 发送失败就不推进游标, 下轮重发 —— 事件通道是尽力而为的, 不能因它阻塞录制
                     if (recordingEventsProxy.progress(recordingId, image.joinPosition(), recordedPosition))
                     {
                         progressEventPosition = recordedPosition;

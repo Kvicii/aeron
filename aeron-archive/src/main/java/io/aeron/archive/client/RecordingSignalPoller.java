@@ -26,6 +26,10 @@ import org.agrona.SemanticVersion;
 
 /**
  * Encapsulate the polling and decoding of archive control protocol response and recording signal messages.
+ * <p>
+ * 与 {@link ControlResponsePoller} 的差别: 除普通响应外还解<b>录制信号</b>(START/STOP/EXTEND/REPLICATE/SYNC…).
+ * 信号是 archive <b>主动推送</b>的状态变化, 不对应任何请求 —— 复制/录制这类长流程靠它跟踪进展,
+ * 例如 {@code RecordingReplication} 就是据 SYNC/STOP 信号判断复制是否追平、是否该收尾.
  */
 public final class RecordingSignalPoller
 {

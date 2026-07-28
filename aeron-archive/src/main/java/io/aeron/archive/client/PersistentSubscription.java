@@ -57,6 +57,13 @@ import static io.aeron.archive.codecs.ControlResponseCode.OK;
 import static io.aeron.archive.codecs.ControlResponseCode.RECORDING_UNKNOWN;
 
 /**
+ * <b>"永不漏消息"的订阅</b>: 把 {@link ReplayMerge} 的思路做成常驻能力 —— 平时读 live 流,
+ * 一旦发现落后或断连(流控踢出、网络抖动), 自动改从 Archive 回放补齐, 追平后再切回 live,
+ * 整个过程对使用方透明, 消费者只看到一条<b>有序无洞</b>的流.
+ * <p>
+ * 与一次性的 ReplayMerge 的区别: ReplayMerge 合并完就结束; 本类<b>持续</b>在 live 与 replay 之间来回切换,
+ * 因此适合"必须不丢任何一条"的长期消费者. 代价是这条流必须<b>正在被 Archive 录制</b> —— 回放的数据源就是它.
+ * <p>
  * A {@code PersistentSubscription} allows the consumption of messages from a live publication that is also being
  * recorded to an Archive, in order and without gaps, regardless of when the messages were published.
  * It tries to read messages from the live subscription as much as possible, falling back to an Archive replay when

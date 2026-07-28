@@ -59,6 +59,18 @@ import static org.agrona.BitUtil.*;
  * to offset if maintained for fast access. The first record contains the catalog header and is
  * {@link #DEFAULT_ALIGNMENT} in length.
  * <p>
+ * Archive 的<b>录制元数据总账</b>({@code archive.catalog} 文件):每一份录制(recording)对应一条
+ * 描述符,记着它的 recordingId、起止位置、term 长度、mtu、sessionId、streamId、原始通道、时间戳等。
+ * segment 文件里放数据,catalog 里放"这份录制是什么、录到哪了"。排障 Archive 几乎都从它入手。
+ * <p>
+ * 结构:定长头 + 若干变长记录;内存维护 recordingId→文件偏移的索引,故按 id 查是 O(1)。
+ * 每条记录带一个 <b>State</b> 字段(VALID/INVALID/...)与 <b>Check Sum</b> ——
+ * 前者让作废的录制不被误用(与 RecordingLog 的作废位思路一致),后者供 {@code ArchiveTool} 校验时
+ * 比对数据完整性。
+ * <p>
+ * <b>崩溃安全的要点:catalog 与 segment 文件可能不一致。</b>进程崩在"数据已写盘、catalog 里 stopPosition
+ * 还没更新"的瞬间时,重启需要靠扫描最后一个 segment 来<b>回补真实 stopPosition</b>(见 refreshCatalog/
+ * recover 路径)。这也是 {@code ArchiveTool} 的 verify/repair 存在的原因。
  *
  * @see RecordingDescriptorHeaderDecoder
  * @see RecordingDescriptorDecoder
@@ -385,9 +397,11 @@ final class Catalog implements AutoCloseable
         final String originalChannel,
         final String sourceIdentity)
     {
+        // 变长记录: 长度取决于三个通道字符串, 故每条先算 frameLength 再定位追加偏移
         final int frameLength = recordingDescriptorFrameLength(strippedChannel, originalChannel, sourceIdentity);
         final int recordingDescriptorOffset = nextRecordingDescriptorOffset;
 
+        // catalog 追加式增长, 放不下就扩容(有上限 MAX_CATALOG_LENGTH)
         if (recordingDescriptorOffset + frameLength > capacity)
         {
             growCatalog(MAX_CATALOG_LENGTH, frameLength);
@@ -413,6 +427,8 @@ final class Catalog implements AutoCloseable
             .originalChannel(originalChannel)
             .sourceIdentity(sourceIdentity);
 
+        // 头部**最后**写: length/checksum/state=VALID 一并落. 崩在这之前该条 state 非 VALID,
+        // 恢复时不会被当成有效录制 —— 与 log buffer "帧长最后写" 同一个"最后一步才可见"的思路
         final int recordingLength = frameLength - DESCRIPTOR_HEADER_LENGTH;
         descriptorHeaderEncoder
             .wrap(catalogBuffer, 0)
@@ -422,11 +438,11 @@ final class Catalog implements AutoCloseable
 
         catalogHeaderEncoder.nextRecordingId(recordingId + 1);
 
-        forceWrites(catalogChannel);
+        forceWrites(catalogChannel);  // fsync: 新录制的元数据必须落盘, 否则崩溃后 recordingId 可能重用
 
         nextRecordingId = recordingId + 1;
         nextRecordingDescriptorOffset = recordingDescriptorOffset + frameLength;
-        catalogIndex.add(recordingId, recordingDescriptorOffset);
+        catalogIndex.add(recordingId, recordingDescriptorOffset);  // 维护 id→偏移索引, 供 O(1) 查找
 
         return recordingId;
     }
@@ -547,11 +563,14 @@ final class Catalog implements AutoCloseable
             return NULL_RECORD_ID;
         }
 
+        // 倒序扫索引找**最近一份**匹配 (sessionId, streamId, 通道片段) 的录制 ——
+        // "重连时接续上次那份录制"就靠它. index 是 [recordingId, offset] 成对存, 故步长 2
         final long[] index = catalogIndex.index();
         final int lastPosition = catalogIndex.lastPosition();
         for (int i = lastPosition; i >= 0; i -= 2)
         {
             final long recordingId = index[i];
+            // id 单调递增, 低于 minRecordingId 后面更小, 可以提前收手
             if (recordingId < minRecordingId)
             {
                 break;
@@ -1062,6 +1081,7 @@ final class Catalog implements AutoCloseable
         }
     }
 
+    // 崩溃恢复的核心: 修复 catalog 与 segment 的账实不符
     private void refreshAndFixDescriptor(
         final RecordingDescriptorHeaderDecoder headerDecoder,
         final RecordingDescriptorEncoder encoder,
@@ -1071,11 +1091,14 @@ final class Catalog implements AutoCloseable
         final UnsafeBuffer buffer)
     {
         final long recordingId = decoder.recordingId();
+        // 只修 VALID 且 stopPosition 悬空(=NULL_POSITION)的: 那是"崩在录制途中、还没写回停止位置"的录制;
+        // 已正常停止的不动
         if (VALID == headerDecoder.state() && NULL_POSITION == decoder.stopPosition())
         {
             final List<String> segmentFiles = segmentFilesByRecordingId.getOrDefault(recordingId, emptyList());
             final String maxSegmentFile = findSegmentFileWithHighestPosition(segmentFiles);
 
+            // 扫描位置最高的 segment 文件, 倒推出真实 stopPosition 补进 catalog
             encoder.stopPosition(computeStopPosition(
                 archiveDir,
                 maxSegmentFile,
@@ -1084,6 +1107,8 @@ final class Catalog implements AutoCloseable
                 decoder.segmentFileLength(),
                 checksum,
                 buffer,
+                // 回补时若发现最后一帧跨页可能不完整, 无法自动判定 —— 抛错并指向 ArchiveTool verify,
+                // 由运维带着完整校验/修复逻辑人工处置(启动期不敢擅自截断数据)
                 (segmentFile) ->
                 {
                     throw new ArchiveException(

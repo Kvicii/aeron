@@ -23,6 +23,16 @@ import io.aeron.exceptions.RegistrationException;
 
 import static io.aeron.Aeron.NULL_VALUE;
 
+/**
+ * {@link ReplaySession} 的<b>前置会话</b>: 专门负责异步等待回放用的 publication 建好.
+ * <p>
+ * 之所以单独成一个 Session 而不是在 ReplaySession 里同步等: {@code addPublication} 要往
+ * driver 发命令并等回执, 期间不能阻塞 conductor 线程（那会卡住所有其他会话）.
+ * 于是把"等待建连"这段拆成一个短命会话, 每轮 poll 一下是否就绪, 就绪后再创建真正的
+ * ReplaySession 并把自己标记为 done.
+ * <p>
+ * 这是 Archive 里把<b>任何可能阻塞的步骤都拆成会话</b>这一模式的典型例子.
+ */
 final class CreateReplayPublicationSession implements Session
 {
     private final long correlationId;

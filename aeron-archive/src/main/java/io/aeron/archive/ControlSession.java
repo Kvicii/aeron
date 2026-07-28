@@ -46,6 +46,27 @@ import static io.aeron.archive.codecs.ControlResponseCode.SUBSCRIPTION_UNKNOWN;
 /**
  * Control sessions are interacted with from the {@link ArchiveConductor}. The interaction may result in pending
  * send actions being queued for execution by the {@link ArchiveConductor}.
+ * <p>
+ * 一个客户端与 Archive 之间的<b>控制会话</b>: 所有请求（开始录制、发起回放、复制、查目录）
+ * 都经它进来, 所有响应经它回去. {@link RecordingSession} / {@link ReplaySession} /
+ * {@link ReplicationSession} 都是它派生出来的任务, 并持有它的引用以便回送结果与错误.
+ * <p>
+ * 状态机含<b>认证</b>环节: INIT → CONNECTING → CONNECTED → (CHALLENGED) → AUTHENTICATED
+ * → ACTIVE, 或被拒到 REJECTED. 挑战-应答是可选的, 由配置的 {@code Authenticator} 决定;
+ * 只有走到 ACTIVE 才开始受理业务请求.
+ * <p>
+ * <b>两个响应队列的区别是本类的要点</b>:
+ * <ul>
+ *     <li>{@code syncResponseQueue}: 仅由 conductor 线程写, 普通 {@code ArrayDeque} 即可;</li>
+ *     <li>{@code asyncResponseQueue}: 由<b>其他线程</b>（recorder / replayer 上的各类 Session）
+ *     写入, 故用 {@code ManyToOneConcurrentLinkedQueue}.</li>
+ * </ul>
+ * 两者都存 {@code BooleanSupplier} —— 发送动作被<b>延迟成闭包</b>, 因为控制通道可能背压,
+ * 发不出去就留在队列里下轮重试, 返回 true 才出队. 于是任何线程都能"排一个响应"而不必
+ * 关心何时真正发得出去.
+ * <p>
+ * 会话保活靠请求侧 Image 是否存活加超时判断; 连接阶段超过 {@code connectTimeoutMs}
+ * 仍未连上响应通道即放弃, 避免为已消失的客户端长期占用资源.
  */
 final class ControlSession implements Session
 {
@@ -298,6 +319,7 @@ final class ControlSession implements Session
         this.activeListing = activeListing;
     }
 
+    // 挑战应答入站: 仅 CHALLENGED 态受理, 把客户端回的凭证转交 authenticator 二次裁决(先缓存, 决定在 waitForChallengeResponse)
     void onChallengeResponse(final long correlationId, final byte[] encodedCredentials)
     {
         if (State.CHALLENGED == state)
@@ -807,6 +829,7 @@ final class ControlSession implements Session
         return controlPublication.maxPayloadLength();
     }
 
+    // 下面三个是 Authenticator 经 controlSessionProxy 回调的落点: 分别把会话推进到 挑战/认证通过/拒绝
     void challenged()
     {
         state(State.CHALLENGED, "challenged");
@@ -814,7 +837,7 @@ final class ControlSession implements Session
 
     void authenticate(final byte[] encodedPrincipal)
     {
-        this.encodedPrincipal = encodedPrincipal;
+        this.encodedPrincipal = encodedPrincipal;  // 记下 principal, 后续命令带它做授权(AuthorisationService)
         activityDeadlineMs = NULL_VALUE;
         state(State.AUTHENTICATED, "authenticated");
     }
@@ -916,6 +939,7 @@ final class ControlSession implements Session
         return workCount;
     }
 
+    // CONNECTED 状态每轮驱动: 版本不符直接回错; 否则交 Authenticator.onConnectedSession 拍板(经 proxy 置 认证/挑战/拒绝)
     private int sendConnectResponse(final long nowMs)
     {
         int workCount = 0;
@@ -944,6 +968,7 @@ final class ControlSession implements Session
         return workCount;
     }
 
+    // CHALLENGED 状态每轮驱动: 反复调 onChallengedSession, 等它拿到应答(onChallengeResponse)后经 proxy 置 认证/拒绝
     private int waitForChallengeResponse(final long nowMs)
     {
         authenticator.onChallengedSession(controlSessionProxy.controlSession(this), nowMs);
@@ -991,6 +1016,7 @@ final class ControlSession implements Session
         return 0;
     }
 
+    // 推进两个响应队列(每轮各至多发一条, 不清空)
     private int sendResponses(final long nowMs)
     {
         int workCount = 0;
@@ -1002,6 +1028,8 @@ final class ControlSession implements Session
         }
         else
         {
+            // 每轮**各最多发一条**而非循环发完: 免得某客户端的大批响应(如列目录)饿死其他会话.
+            // peek 出闭包执行, 返回 true(发送成功)才出队; false 说明背压, 留在队首下轮重试
             if (!syncResponseQueue.isEmpty())
             {
                 if (syncResponseQueue.peekFirst().getAsBoolean())

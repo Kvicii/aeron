@@ -49,6 +49,35 @@ import static io.aeron.archive.codecs.RecordingSignal.REPLICATE;
 import static io.aeron.archive.codecs.RecordingSignal.REPLICATE_END;
 import static io.aeron.archive.codecs.RecordingSignal.SYNC;
 
+/**
+ * 一次<b>跨 Archive 录制复制</b>的服务端状态机: 把另一个 Archive 上的某段录制拉到本地录成新录制.
+ * <p>
+ * 这是 Aeron Cluster <b>流程 A（follower 补整段历史日志）的落点</b> ——
+ * cluster 侧的 {@code RecordingReplication} 只是它的客户端观察者,
+ * 真正的连接、拉取、合并全在这里.
+ * <p>
+ * 12 个状态可归为四段:
+ * <ol>
+ *     <li><b>建连与协商</b>（CONNECT → REPLICATE_DESCRIPTOR → SRC_RECORDING_POSITION →
+ *     EXTEND → REPLAY_TOKEN → GET_ARCHIVE_PROXY）: 连上源 Archive、取回录制描述符、
+ *     在本地建好目标录制（EXTEND 表示续写已有录制而非新建）;</li>
+ *     <li><b>起流</b>（REPLAY → AWAIT_IMAGE）: 请源 Archive 放一条 replay 流过来并等它到达;</li>
+ *     <li><b>拉取</b>（REPLICATE → CATCHUP）: 本地一边录一边追, 直到追上源录制的当前位置;</li>
+ *     <li><b>合流</b>（ATTEMPT_LIVE_JOIN → DONE）: 若源录制仍在增长, 挂上 live destination
+ *     与 replay 流重叠一段, 再摘掉 replay —— 从历史无缝切到实时.</li>
+ * </ol>
+ * <p>
+ * 第四段就是 {@code ReplayMerge} 的思路, 与 cluster 里 follower 从 catchup 流切到 live 日志
+ * 的手法完全同构: <b>先加后减</b>, 让两条流有重叠区间, 因此不丢帧也不断流.
+ * 判据见 {@code shouldAddLiveDestination} / {@code shouldStopReplay}.
+ * <p>
+ * 全程与源 Archive 的交互都是<b>异步请求-响应</b>: 发一个带 correlationId 的请求, 记进
+ * {@code activeCorrelationId}, 后续轮次 poll 控制响应直到匹配上. 每步都有超时与
+ * {@code RETRY_ATTEMPTS} 次重试 —— 跨机复制的每一步都可能因网络而失败.
+ * <p>
+ * 完成时发 {@code MERGE} 信号（合流成功）或 {@code SYNC}/{@code REPLICATE_END}（普通复制结束）,
+ * 客户端侧的 {@code RecordingReplication.onSignal} 正是靠这些信号判断进度与终态.
+ */
 class ReplicationSession implements Session, RecordingDescriptorConsumer
 {
     private static final int REPLAY_REMOVE_THRESHOLD = 0;
@@ -824,6 +853,7 @@ class ReplicationSession implements Session, RecordingDescriptorConsumer
         return workCount;
     }
 
+    // 合流(ReplayMerge)的核心: 反复向源 Archive 问"你现在录到哪了", 据此决定何时切流
     private int attemptLiveJoin()
     {
         int workCount = 0;
@@ -852,19 +882,23 @@ class ReplicationSession implements Session, RecordingDescriptorConsumer
                 retryAttempts = RETRY_ATTEMPTS;
                 srcRecordingPosition = poller.relevantId();
 
+                // 源录制已停止却要求 live 合流是矛盾的 —— 没有实时流可合
                 if (NULL_POSITION == srcRecordingPosition && null != liveDestination)
                 {
                     throw new ArchiveException("cannot live merge without active source recording");
                 }
 
+                // 严格**先加后减**: 颠倒过来会在两者之间留下空窗, 那段数据就永久丢了
                 final long position = image.position();
                 if (shouldAddLiveDestination(position))
                 {
+                    // 挂上 live, 此后两条流并存(重叠区间)
                     recordingSubscription.asyncAddDestination(liveDestination);
                     isLiveAdded = true;
                 }
                 else if (shouldStopReplay(position))
                 {
+                    // 摘掉 replay, 只剩 live, 合流完成
                     recordingSubscription.asyncRemoveDestination(replayDestination);
                     replayDestination = null;
                     recordingSubscription = null;

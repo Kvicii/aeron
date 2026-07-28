@@ -117,6 +117,13 @@ import static org.agrona.SystemUtil.loadPropertiesFiles;
 
 /**
  * The Aeron Archive which allows for the recording and replay of local and remote {@link io.aeron.Publication}s.
+ * <p>
+ * <b>Archive 进程的入口与装配现场</b>(与 {@code MediaDriver} 同构): 建 Catalog 与目录、构造
+ * {@link ArchiveConductor}, 再按 {@code ArchiveThreadingMode} 把它编排到线程上 ——
+ * DEDICATED 给录制/回放各一条线程({@code DedicatedModeArchiveConductor}),
+ * SHARED 全塞一条线程, INVOKER 则不起线程交调用方驱动(常与内嵌 driver 一起用).
+ * <p>
+ * Archive 自己也是个普通 Aeron 客户端: 它订阅被录制的流、发布回放的流, 全部经 media driver.
  */
 @Versioned
 public final class Archive implements AutoCloseable

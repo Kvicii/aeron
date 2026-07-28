@@ -86,6 +86,14 @@ import static org.agrona.SystemUtil.getSizeAsInt;
  * <p>
  * Note: This class is threadsafe but the lock can be elided for single threaded access via {@link Context#lock(Lock)}
  * being set to {@link NoOpLock}.
+ * <p>
+ * <b>Archive 的客户端门面</b>. Archive 本身是个独立进程/线程, 客户端与它之间靠<b>一对 Aeron 流</b>通信:
+ * 请求经 {@link ArchiveProxy} 发到 archive 的 control 流, 响应经 {@link ControlResponsePoller} 从
+ * 自己的 control-response 流收回, 按 correlationId 配对. 换言之 <b>Archive 的控制协议本身也跑在 Aeron 上</b>.
+ * <p>
+ * 本类把这套请求-响应包装成<b>同步阻塞</b>调用(发出去后自旋轮询直到回执), 用起来简单, 但会占住调用线程 ——
+ * 所以单线程事件循环里(如集群共识模块)通常直接用底层的 ArchiveProxy + Poller 自己异步驱动,
+ * 或用 {@code AsyncAeronArchive}. 录制/回放的<b>数据</b>不经过本类, 走的是普通 Aeron 流.
  */
 @Versioned
 public final class AeronArchive implements AutoCloseable

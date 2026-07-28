@@ -20,6 +20,11 @@ import io.aeron.exceptions.AeronException;
 
 /**
  * Exception raised when communicating with the {@link AeronArchive}.
+ * <p>
+ * 错误码是<b>控制协议的一部分</b>(随响应回传), 不只是本地异常分类 —— 调用方据码决定重试还是放弃:
+ * {@code UNKNOWN_RECORDING}/{@code UNKNOWN_REPLAY} 属参数问题, 重试无意义;
+ * {@code MAX_RECORDINGS}/{@code MAX_REPLAYS} 是资源打满, 稍后可重试;
+ * {@code STORAGE_SPACE} 是磁盘写满, 通常要当致命错误处理(见 ClusteredServiceAgent 打快照时的终止逻辑).
  */
 public class ArchiveException extends AeronException
 {

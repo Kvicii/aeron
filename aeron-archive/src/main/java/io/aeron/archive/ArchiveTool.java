@@ -79,6 +79,19 @@ import static org.agrona.concurrent.SystemEpochClock.INSTANCE;
 /**
  * Tool for inspecting and performing administrative tasks on an {@link Archive} and its contents which is described
  * in a {@link Catalog}.
+ * <p>
+ * Archive 的<b>排障与修复 CLI</b>,对着<b>已停止</b>的 archive 目录操作(动着别人正在写的 catalog 会撞车)。
+ * 命令大致分三类:
+ * <ul>
+ *     <li><b>看</b>:describe(列 catalog 里的录制描述符)、dump(逐帧 dump 某段录制内容)、
+ *     pid、count-entries 等——纯读,用来搞清"有哪些录制、录到哪、内容对不对";</li>
+ *     <li><b>校验</b>:verify——逐份录制核对 catalog 与 segment 文件是否一致、checksum 对不对、
+ *     最后一帧是否完整。这是 {@link Catalog} 崩溃回补时抛错让你"Run ArchiveTool verify"的落点;</li>
+ *     <li><b>修复</b>:verify 带修复选项 / migrate 等——按校验结果截断损坏尾部、修正 stopPosition、
+ *     标记作废。<b>会改数据,不可逆</b>,故很多操作走 {@code ActionConfirmation} 二次确认。</li>
+ * </ul>
+ * <p>
+ * checksum 相关命令需指定与录制时一致的 {@code Checksum} 实现,否则校验必然全红——排障常见坑。
  */
 public final class ArchiveTool
 {
@@ -971,6 +984,9 @@ public final class ArchiveTool
         final EpochClock epochClock,
         final ActionConfirmation<File> truncateOnPageStraddle)
     {
+        // 读写方式打开(verify 可能要就地修复), 遍历 catalog 只处理目标 recordingId.
+        // truncateOnPageStraddle 是**修复决策回调**: 遇到"最后一帧跨页可能不完整"时问它要不要截断 ——
+        // ArchiveTool 传入交互确认或自动策略, 这就是 Catalog 崩溃回补时不敢擅自截断、留给 verify 的那步
         try (Catalog catalog = openCatalogReadWrite(archiveDir, epochClock, MIN_CAPACITY, checksum, null))
         {
             final MutableBoolean foundRecording = new MutableBoolean();
@@ -991,6 +1007,7 @@ public final class ArchiveTool
                 throw new AeronException("no recording found with recordingId: " + recordingId);
             }
 
+            // 退出码 = 有没有校验错误, 供脚本/CI 判断这份录制是否健康
             return errorCount.get() == 0;
         }
     }
@@ -1025,6 +1042,8 @@ public final class ArchiveTool
                 if (descriptorDecoder.recordingId() == recordingId)
                 {
                     found.set(true);
+                    // 状态机式改状态(如 VALID→INVALID 作废): 只允许从 expectedState 转, 防误操作把
+                    // 处于意外状态的录制改坏. 已是目标态则幂等跳过
                     final RecordingState currentState = hDecoder.state();
                     if (targetState != currentState)
                     {

@@ -68,6 +68,33 @@ import static org.agrona.BitUtil.align;
  * <li>Stream recorded data into the publication {@link ExclusivePublication}.</li>
  * <li>If the replay is aborted part way through, send a ReplayAborted message and terminate.</li>
  * </ul>
+ * <p>
+ * 一次<b>回放</b>的过程对象: 从 segment 文件里读出录制内容, 重新发布成一条 Aeron 流.
+ * 与 {@link RecordingSession} 互为逆操作.
+ * <p>
+ * 它是 Aeron Cluster 三条同步流程的共同落点:
+ * <ul>
+ *     <li>{@code LogReplay}（本地重放日志尾巴给状态机）;</li>
+ *     <li>leader 给落后 follower 开的<b>定向 catchup replay</b>
+ *     （见 {@code ConsensusModuleAgent.onCatchupPosition}）;</li>
+ *     <li>快照加载（把快照录制放出来给 SnapshotAdapter 解码）.</li>
+ * </ul>
+ * <p>
+ * <b>最需要注意的一点: 回放会改写帧头.</b> 录下来的帧里带着<b>原始</b>的 sessionId/streamId,
+ * 而回放要走一条<b>新建的</b> publication（另一个 session、另一个 stream）.
+ * 因此 {@link #replay()} 在发送前逐帧把这两个字段就地改写成新 publication 的值.
+ * 其余字段（termId、termOffset、帧长、flags）原样保留 —— 这正是"重放与实时经由完全相同的
+ * 消费代码路径"得以成立的原因: 接收端看到的是一条格式完全正常的流.
+ * <p>
+ * 传输用 {@code publication.offerBlock} 整块推送而非逐条 offer: 文件里读出的本就是
+ * 连续的完整帧, 无需拆开再组装, 全程零拷贝.
+ * <p>
+ * <b>live replay（追随中的录制）</b>: {@code limitPosition} 非空时表示源录制仍在增长,
+ * 回放会跟着它一直放下去, 而不是到 stopPosition 就停 —— cluster 的 catchup 正是靠这个
+ * 从历史无缝过渡到实时.
+ * <p>
+ * 起始阶段有连接超时保护: publication 上迟迟没有订阅者出现（{@code connectDeadlineMs}）
+ * 就放弃并回错误, 避免为一个不存在的消费者空耗资源.
  */
 class ReplaySession implements Session, AutoCloseable
 {
@@ -294,12 +321,15 @@ class ReplaySession implements Session, AutoCloseable
         // Hook for Agent logging
     }
 
+    // 定位到起始位置并打开对应的 segment 文件
     private int init() throws IOException
     {
         if (null == fileChannel)
         {
             if (!segmentFile.exists())
             {
+                // 文件尚不存在是**正常情形**(录制刚开始, 文件还没建好), 等待即可;
+                // 只有超时才判错 —— 这与"回放一个正在进行的录制"直接相关
                 if (epochClock.time() > connectDeadlineMs)
                 {
                     raiseError("recording segment file not created", ArchiveException.GENERIC, null);
@@ -309,6 +339,9 @@ class ReplaySession implements Session, AutoCloseable
             }
             else
             {
+                // 位置换算: 录制按 segment 分文件、按 term 分段, 而请求给的是流的绝对 position,
+                // 需算出"在哪个 segment 的哪个偏移、属于哪个 term".
+                // 因 segmentLength 与 termLength 都是 2 的幂, 除法与取模全折成位运算
                 final long startTermBasePosition = startPosition - (startPosition & (termLength - 1));
                 final int segmentOffset = (int)((replayPosition - startTermBasePosition) & (segmentLength - 1));
                 final int termId = LogBufferDescriptor.computeTermIdFromPosition(
@@ -321,6 +354,8 @@ class ReplaySession implements Session, AutoCloseable
 
                 if (replayPosition > startPosition && replayPosition != stopPosition)
                 {
+                    // 从流中间起放时, 该位置必须正好落在帧边界上. 不对齐说明请求的 position
+                    // 不合法(或文件损坏), 继续放出去只会是一堆乱码
                     if (notHeaderAligned(fileChannel, replayBuffer, segmentOffset, termOffset, termId, streamId))
                     {
                         raiseError("replayPosition=" + framePosition(0) +
@@ -354,6 +389,7 @@ class ReplaySession implements Session, AutoCloseable
     {
         if (!publication.isConnected())
         {
+            // 订阅者掉线: 回放无处可送, 撤销 publication 并结束(不是错误, 客户端可能已放弃)
             revokePublication = true;
             state(State.INACTIVE, "publication is not connected");
             return 0;
@@ -365,6 +401,8 @@ class ReplaySession implements Session, AutoCloseable
             return 0;
         }
 
+        // live replay(limitPosition 非空)已追到当前 stopPosition: 本轮源无新增(notExtended 返回 true)则返回 0 等待;
+        // 若源又增长, notExtended 会抬高 stopPosition 并返回 false 继续读新数据 —— catchup 从历史无缝续到实时的前提
         if (null != limitPosition && replayPosition >= stopPosition && notExtended(replayPosition, stopPosition))
         {
             return 0;
@@ -372,10 +410,12 @@ class ReplaySession implements Session, AutoCloseable
 
         if (termOffset == termLength)
         {
-            nextTerm();
+            nextTerm();  // 走完一个 term, 切到下一个(可能跨 segment 文件)
         }
 
         int workCount = 0;
+        // 先查窗口再读文件: 订阅端消费不动时干脆不读盘, 让背压一路传导到磁盘 IO,
+        // 而不是把数据读进内存干等
         if (publication.availableWindow() > 0)
         {
             final long startNs = nanoClock.nanoTime();
@@ -388,11 +428,13 @@ class ReplaySession implements Session, AutoCloseable
                 int batchOffset = 0;
                 int paddingFrameLength = 0;
 
+                // 扫描这批字节, 逐帧改写头部; batchOffset 停在最后一个**完整**帧的末尾
                 while (batchOffset < bytesRead && batchOffset < remaining)
                 {
                     final int frameLength = frameLength(replayBuffer, batchOffset);
                     if (frameLength <= 0)
                     {
+                        // 录制文件里不该出现空帧长, 出现即文件损坏或位置算错
                         raiseError("unexpected end of recording at position=" + framePosition(batchOffset),
                             ArchiveException.GENERIC, null);
                     }
@@ -404,7 +446,7 @@ class ReplaySession implements Session, AutoCloseable
                     {
                         if (batchOffset + alignedLength > bytesRead)
                         {
-                            break;
+                            break;  // 帧被这批字节截断了, 留到下轮连着后续字节再发, 绝不发半个帧
                         }
 
                         if (null != checksum)
@@ -412,12 +454,16 @@ class ReplaySession implements Session, AutoCloseable
                             verifyChecksum(checksum, batchOffset, alignedLength);
                         }
 
+                        // 关键: 录制时的 session/stream 是**源流**的, 而这里要走一条新建的
+                        // replay publication, 故就地改写这两个字段; termId/termOffset/帧长/flags
+                        // 全部原样保留, 于是接收端看到的是一条格式完全正常的流
                         replayBuffer.putInt(batchOffset + SESSION_ID_FIELD_OFFSET, sessionId, LITTLE_ENDIAN);
                         replayBuffer.putInt(batchOffset + STREAM_ID_FIELD_OFFSET, streamId, LITTLE_ENDIAN);
                         batchOffset += alignedLength;
                     }
                     else if (HDR_TYPE_PAD == frameType)
                     {
+                        // padding 标志 term 结束, 不能混进数据块一起发, 记下来单独处理
                         paddingFrameLength = frameLength;
                         break;
                     }
@@ -429,6 +475,7 @@ class ReplaySession implements Session, AutoCloseable
 
                 if (batchOffset > 0)
                 {
+                    // 整块推送: 文件里读出的本就是连续完整帧, 无需拆开重组, 全程零拷贝
                     final long position = publication.offerBlock(replayBuffer, 0, batchOffset);
                     if (hasPublicationAdvanced(position, batchOffset))
                     {
@@ -436,12 +483,15 @@ class ReplaySession implements Session, AutoCloseable
                     }
                     else
                     {
+                        // 数据块没发出去(背压), 那么 padding 也不能发 —— 否则下轮重发数据块时
+                        // padding 会被发第二遍, 接收端位置就错位了
                         paddingFrameLength = 0;
                     }
                 }
 
                 if (paddingFrameLength > 0)
                 {
+                    // 用 appendPadding 而非发送真实字节: 接收端只需把位置跨过这段
                     final long position = publication.appendPadding(paddingFrameLength - HEADER_LENGTH);
                     if (hasPublicationAdvanced(position, align(paddingFrameLength, FRAME_ALIGNMENT)))
                     {

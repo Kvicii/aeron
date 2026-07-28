@@ -73,6 +73,12 @@ import static io.aeron.archive.client.AeronArchive.Configuration.MESSAGE_TIMEOUT
 
 /**
  * Proxy class for encapsulating encoding and sending of control protocol messages to an archive.
+ * <p>
+ * <b>Archive 控制协议的发送端</b>: 用 SBE 把请求(startRecording / replay / truncate / replicate ...)
+ * 编码进控制流 publication. 每个请求带一个 correlationId, 响应回来时靠它配对.
+ * <p>
+ * 发送失败(背压)时按 {@code retryAttempts} 配合 idle 策略重试若干次再放弃 —— 控制流通常很闲,
+ * 一直背压说明 archive 侧出了问题, 无限重试只会把调用方也拖住.
  */
 public final class ArchiveProxy
 {
