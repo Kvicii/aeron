@@ -21,6 +21,12 @@ import java.net.InetSocketAddress;
 /**
  * Interface for managing ports in use by UdpChannelTransports.
  */
+/**
+ * Manager for allocating ports when a wildcard port is used.
+ * <p>
+ * 端口写 0 时由谁来分配的抽象. 默认交给 OS(临时端口段), 换成
+ * {@link WildcardPortManager} 则从配置的区间里挑 —— 便于配防火墙规则.
+ */
 public interface PortManager
 {
     /**

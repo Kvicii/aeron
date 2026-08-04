@@ -21,5 +21,8 @@
  * Checksums are generated via implementations of {@link io.aeron.archive.checksum.Checksum} interface.
  * <p>
  * Recordings can be verified on replay or via the {@link io.aeron.archive.ArchiveTool} verify methods.
+ * <p>
+ * 针对的是<b>磁盘静默损坏</b>(bit rot、坏道、误改): 这类损坏不会报错, 只会让回放出来的数据悄悄不对.
+ * 默认关闭 —— 算校验和要多一遍数据遍历, 对吞吐有代价; 长期归档或完整性要求高的场景才开.
  */
 package io.aeron.archive.checksum;

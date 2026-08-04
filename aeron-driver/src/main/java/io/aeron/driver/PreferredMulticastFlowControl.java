@@ -25,6 +25,12 @@ import static java.lang.System.getProperty;
  * @deprecated Use {@link TaggedMulticastFlowControl} instead
  */
 @Deprecated
+/**
+ * Deprecated flow control strategy superseded by {@link TaggedMulticastFlowControl}.
+ * <p>
+ * <b>已废弃</b>: 旧名字, 现为 tagged 策略的空壳子类. 新代码直接用 {@code fc=tagged},
+ * 保留它只为兼容仍写着 preferred 的既有配置.
+ */
 public class PreferredMulticastFlowControl extends TaggedMulticastFlowControl
 {
     /**

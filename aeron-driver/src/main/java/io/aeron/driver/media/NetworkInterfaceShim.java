@@ -21,6 +21,12 @@ import java.net.SocketException;
 import java.util.Enumeration;
 import java.util.List;
 
+/**
+ * Shim over {@link java.net.NetworkInterface} to allow testing of interface selection.
+ * <p>
+ * 把 JDK 的网卡查询包一层, 目的是<b>让网卡选择逻辑可测</b> ——
+ * 否则测试就依赖运行机器上真实存在哪些网卡, 无法稳定复现多网卡、IPv6 等场景.
+ */
 interface NetworkInterfaceShim
 {
     Enumeration<NetworkInterface> getNetworkInterfaces() throws SocketException;

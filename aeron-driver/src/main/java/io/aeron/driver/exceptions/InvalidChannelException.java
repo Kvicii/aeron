@@ -21,6 +21,13 @@ import io.aeron.exceptions.ControlProtocolException;
 /**
  * Indicates an invalid URI for a channel has been received by the driver from a client.
  */
+/**
+ * Exception raised when a channel URI is invalid or cannot be resolved.
+ * <p>
+ * channel URI 非法或无法解析(语法错误、端点解析不出地址、参数组合矛盾)时抛出.
+ * driver 会把它转成错误响应回给客户端, 于是应用在 addPublication 处就能看到具体原因,
+ * 而不是建了一条永远不工作的流.
+ */
 public class InvalidChannelException extends ControlProtocolException
 {
     private static final long serialVersionUID = 8395688431913848255L;

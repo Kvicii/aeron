@@ -26,6 +26,12 @@ import static io.aeron.Aeron.NULL_VALUE;
  * Count the number of NAK messages received by the Sender. This is a per-stream event count for
  * that which is aggregated in {@link SystemCounterDescriptor#NAK_MESSAGES_RECEIVED}.
  */
+/**
+ * The number of NAKs received by a sender on a stream.
+ * <p>
+ * 发送方收到的 NAK 数 = 对端报告的丢包次数. 与 {@link ReceiverNaksSent} 成对观察:
+ * 两者都涨说明链路在丢包; 只有发送侧涨(收侧没涨)则可能来自组播的其他接收者.
+ */
 public final class SenderNaksReceived
 {
     /**

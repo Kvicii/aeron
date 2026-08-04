@@ -28,6 +28,12 @@ import java.util.EnumMap;
  * 一次性分配 AtomicCounter. Driver 内部通过 {@code systemCounters.get(BYTES_SENT).addRelease(n)}
  * 原子更新计数器值, 外部监控工具通过 mmap 读取同一块内存即可获得实时指标.
  */
+/**
+ * Holder for the driver's system-wide counters.
+ * <p>
+ * 按 {@link SystemCounterDescriptor} 一次性分配全部系统计数器并持有引用, driver 各处直接取用.
+ * 预先分配好而非按需创建, 是为了让热路径上的自增只是一条内存写, 不涉及查找或分配.
+ */
 public final class SystemCounters implements AutoCloseable
 {
     /** descriptor → AtomicCounter 的映射, EnumMap 保证 O(1) 查找. */

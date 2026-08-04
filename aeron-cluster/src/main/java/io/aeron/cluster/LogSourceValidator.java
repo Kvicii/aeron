@@ -17,6 +17,14 @@ package io.aeron.cluster;
 
 import static io.aeron.Aeron.NULL_VALUE;
 
+/**
+ * Validates whether a member is an acceptable source of the log for a backup.
+ * <p>
+ * 热备该<b>从谁那里拉日志</b>: 默认只认 leader(数据最权威), 配置放宽后也可从 follower 拉
+ * (减轻 leader 负担, 代价是可能稍微落后).
+ * <p>
+ * 不可接受时 {@code ClusterBackupAgent} 会把该成员排除并重新 BACKUP_QUERY 换一个 —— 见其 RESET_BACKUP 态.
+ */
 class LogSourceValidator
 {
     private final ClusterBackup.SourceType sourceType;

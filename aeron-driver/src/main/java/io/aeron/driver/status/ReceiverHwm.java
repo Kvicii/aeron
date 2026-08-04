@@ -27,6 +27,12 @@ import static io.aeron.Aeron.NULL_VALUE;
  * The highest position the Receiver has observed on a session-channel-stream tuple while rebuilding the stream.
  * It is possible the stream is not complete to this point if the stream has experienced loss.
  */
+/**
+ * The highest position an image has observed data received up to.
+ * <p>
+ * <b>背压链第 5 环</b>: 收到过的<b>最高</b>位置(可能中间有洞). 与 rcv-pos 的差值就是
+ * "已到达但因前面缺包而无法交付"的量 —— <b>该差值持续为正即在丢包</b>.
+ */
 public final class ReceiverHwm
 {
     /**

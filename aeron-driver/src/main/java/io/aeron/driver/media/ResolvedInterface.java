@@ -20,6 +20,15 @@ import java.net.NetworkInterface;
 
 import static java.util.Objects.requireNonNull;
 
+/**
+ * A network interface that has been resolved to a concrete interface and address.
+ *
+ * @param localInterface the matched network interface.
+ * @param address        the local address to bind to on that interface.
+ *                       <p>
+ *                       {@link UnresolvedInterface} 解析后的结果: 确定了走哪块网卡、绑哪个本地地址.
+ *                       组播还要用 localInterface 去加入组, 因此不能只保留地址.
+ */
 record ResolvedInterface(NetworkInterface localInterface, InetSocketAddress address)
 {
     ResolvedInterface

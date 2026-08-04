@@ -45,6 +45,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * ...                                                              |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * 客户端→driver: 请求建立一条 subscription. driver 按 channel 前缀分流成 IPC / spy / 网络三种订阅
+ * (见 {@code ClientCommandAdapter}), 建好后回 {@link SubscriptionReadyFlyweight}.
  */
 public class SubscriptionMessageFlyweight extends CorrelatedMessageFlyweight
 {

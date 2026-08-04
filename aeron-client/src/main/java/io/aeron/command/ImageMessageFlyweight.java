@@ -40,6 +40,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * ...                                                              |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * driver→客户端: image 不再可用(发布者结束、超时或被回收). 客户端据此回调 unavailableImageHandler,
+ * 应用才知道"这条流断了" —— 数据面本身不会通知, 因为它只是一块共享内存.
  */
 public class ImageMessageFlyweight
 {

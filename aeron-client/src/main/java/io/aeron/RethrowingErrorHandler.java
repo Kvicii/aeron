@@ -21,6 +21,12 @@ import org.agrona.LangUtil;
 /**
  * Error handler that will rethrow a {@link Throwable} as an unchecked exception.
  */
+/**
+ * {@link ErrorHandler} which rethrows any error passed to it.
+ * <p>
+ * 把错误<b>原样抛回</b>而非记录后继续. 默认的 errorHandler 会吞掉异常以保证 Agent 不死,
+ * 这在生产是对的, 但在测试或"宁可崩也不能带病跑"的场景会掩盖问题 —— 换成本实现即可让错误立刻暴露.
+ */
 public final class RethrowingErrorHandler implements ErrorHandler
 {
     /**

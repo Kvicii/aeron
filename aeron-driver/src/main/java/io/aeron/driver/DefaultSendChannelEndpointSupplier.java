@@ -22,6 +22,11 @@ import org.agrona.concurrent.status.AtomicCounter;
 /**
  * Supply the default implementation of the {@link SendChannelEndpoint}.
  */
+/**
+ * Default supplier which creates standard send channel endpoints.
+ * <p>
+ * 生产默认: 直接给标准 {@code SendChannelEndpoint}, 无任何注入或包装.
+ */
 public class DefaultSendChannelEndpointSupplier implements SendChannelEndpointSupplier
 {
     /**

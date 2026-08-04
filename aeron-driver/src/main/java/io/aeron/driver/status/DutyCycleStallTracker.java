@@ -24,6 +24,15 @@ import static java.util.Objects.requireNonNull;
  * Duty cycle tracker that detects when a cycle exceeds a threshold and tracks max cycle time reporting both through
  * counters.
  */
+/**
+ * Duty cycle tracker that reports stalls beyond a threshold via counters.
+ * <p>
+ * 在 {@code DutyCycleTracker} 基础上加阈值判定: 超过阈值的 duty cycle 记一次"停顿",
+ * 并把<b>最大耗时</b>与<b>停顿次数</b>发布成计数器.
+ * <p>
+ * 这是把"延迟毛刺"变成可观测数字的地方 —— 应用侧看到偶发高延迟时, 先看它就能区分
+ * 是 driver 线程被卡住(GC、抢占、系统调用)还是网络或对端的问题.
+ */
 public class DutyCycleStallTracker extends DutyCycleTracker
 {
     private final AtomicCounter maxCycleTime;

@@ -25,6 +25,11 @@ import org.agrona.concurrent.status.AtomicCounter;
 /**
  * Supply a debug implementation of a {@link ReceiveChannelEndpoint} for testing loss.
  */
+/**
+ * Supplier of {@link DebugReceiveChannelEndpoint} for loss simulation.
+ * <p>
+ * 接收侧的对应版本, 与 {@link DebugSendChannelEndpointSupplier} 配套使用.
+ */
 public class DebugReceiveChannelEndpointSupplier implements ReceiveChannelEndpointSupplier
 {
     /**

@@ -15,6 +15,12 @@
  */
 package io.aeron.driver;
 
+/**
+ * Subscription link for an IPC stream over shared memory.
+ * <p>
+ * 同机订阅: 直接挂到 {@code IpcPublication} 上读同一块共享内存, <b>不经过网络也不建 Image</b> ——
+ * 这是 IPC 路径比网络路径少一整套机制的原因.
+ */
 class IpcSubscriptionLink extends SubscriptionLink
 {
     IpcSubscriptionLink(

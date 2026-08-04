@@ -20,6 +20,11 @@ import io.aeron.driver.media.UdpChannel;
 /**
  * Supplier of {@link MaxMulticastFlowControl} strategy implementations.
  */
+/**
+ * Supplier that always provides {@link MaxMulticastFlowControl}.
+ * <p>
+ * 强制全部组播流走 max 策略(最快者主导), 用于在 driver 级别统一取舍而不逐条流写 URI 参数.
+ */
 public class MaxMulticastFlowControlSupplier implements FlowControlSupplier
 {
     /**

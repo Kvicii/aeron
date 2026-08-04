@@ -18,6 +18,12 @@ package io.aeron.agent;
 /**
  * Specifies the type of EventCode that can be handled by the logging agent.
  */
+/**
+ * Type of component that an event code belongs to.
+ * <p>
+ * DRIVER / ARCHIVE / CLUSTER 三类, 编码进 msgTypeId 的<b>高 16 位</b>.
+ * 于是同一个环形缓冲能承载三个组件的事件, 读取侧先按它分流再按事件码解码.
+ */
 public enum EventCodeType
 {
     /**

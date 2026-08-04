@@ -61,5 +61,18 @@
  * in this schema
  * <a href="https://github.com/aeron-io/aeron/blob/master/aeron-cluster/src/main/resources/cluster/aeron-cluster-codecs.xml"
  *    target="_blank">aeron-cluster-codecs.xml</a>
+ * <p>
+ * <b>Aeron Cluster 与教科书 Raft 的几处关键差异</b>(也是它性能的来源):
+ * <ul>
+ *     <li><b>日志复制不是逐个 follower 推</b> —— 日志是一条 MDC publication, leader 一次 offer 即广播给全体,
+ *     O(1) 而非 O(N);</li>
+ *     <li><b>日志持久化直接复用 Archive</b> —— 日志流被录制下来, 于是共识模块自己不写一行存储代码;</li>
+ *     <li><b>follower 追赶是"主动拉"</b> —— 用 Archive 的 replay/replication 从 leader 拉, 而非 leader 逐条推;</li>
+ *     <li><b>commitPosition 是共享内存计数器</b> —— 共识模块与服务容器零成本同步, 无需消息传递;</li>
+ *     <li><b>选举前先 canvass</b> —— 先互相通报日志进度再提名, 避免注定失败的选举.</li>
+ * </ul>
+ * 状态机的确定性是一切的前提: 时间戳由 leader 统一赋予并随日志复制, 定时器到期也要先写进日志才生效,
+ * 服务侧的 egress 在 follower 上返回伪成功({@code MOCKED_OFFER}) —— 都是为了让每个节点重放同一份日志
+ * 得到<b>逐字节相同</b>的状态.
  */
 package io.aeron.cluster;

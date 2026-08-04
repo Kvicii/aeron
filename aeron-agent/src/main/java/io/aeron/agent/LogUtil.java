@@ -20,6 +20,12 @@ import org.agrona.AsciiEncoding;
 /**
  * Utility methods for loggers.
  */
+/**
+ * Utilities shared by the logging agent.
+ * <p>
+ * 织入过程的公共助手: 按方法名匹配并把 advice 装上去. 各 ComponentLogger 都经它完成实际织入,
+ * 于是"装插桩"的方式只有一处实现.
+ */
 final class LogUtil
 {
     private static final long NANOS_PER_SECOND = 1_000_000_000;

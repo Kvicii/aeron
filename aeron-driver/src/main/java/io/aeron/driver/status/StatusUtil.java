@@ -26,6 +26,13 @@ import org.agrona.concurrent.status.UnsafeBufferStatusIndicator;
 /**
  * Functions for working with status counters.
  */
+/**
+ * Utility for finding counters in the counters file by their key.
+ * <p>
+ * 按 (channel, streamId, sessionId) 等条件在 counters 区里<b>反查计数器 id</b>.
+ * 外部工具(AeronStat、集群与 archive 的排障命令)只知道"哪条流", 要靠它定位到具体计数器;
+ * 也用于客户端拿到 channel 状态、接收端点心跳等指示器.
+ */
 public final class StatusUtil
 {
     private StatusUtil()

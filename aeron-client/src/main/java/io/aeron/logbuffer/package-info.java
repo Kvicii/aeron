@@ -15,5 +15,14 @@
  */
 /**
  * Package of classes for working with message streams encoded into the log buffers.
+ * <p>
+ * <b>Aeron 的心脏</b>: 定义 log buffer 的布局(3 个 term 分区 + 元数据)与读写原语.
+ * 发布者与订阅者跨进程共享同一块 mmap 内存, 无锁协作全靠两条约定:
+ * <ul>
+ *     <li><b>帧发布协议</b> —— 写入方最后一步用 store-release 写帧长, 读取方 load-acquire 读到<b>正数</b>
+ *     即知整帧可见(0=未写入, 负=写入中);</li>
+ *     <li><b>三分区脏轮转</b> —— 写第 N 个分区时 N-1 在被读、N+1 在后台清零, 于是生产者永不套圈.</li>
+ * </ul>
+ * 生产者中途死掉留下半截帧时, 由 {@link io.aeron.logbuffer.TermUnblocker} 改写成 padding 救活整条流.
  */
 package io.aeron.logbuffer;

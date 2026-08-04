@@ -22,6 +22,11 @@ import java.io.File;
 /**
  * Default implementation of {@link TerminationValidator} that always denies termination.
  */
+/**
+ * Termination validator which denies all requests.
+ * <p>
+ * <b>默认实现</b>: 拒绝一切终止请求. 这是"安全默认"的体现 —— 误配或恶意进程都无法把 driver 关掉.
+ */
 public class DefaultDenyTerminationValidator implements TerminationValidator
 {
     /**

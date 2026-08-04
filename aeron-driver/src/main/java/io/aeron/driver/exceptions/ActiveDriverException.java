@@ -20,6 +20,14 @@ import io.aeron.exceptions.AeronException;
 /**
  * Indicates a currently active driver has been detected in {@code aeron.dir} during startup.
  */
+/**
+ * Exception raised when an active driver is detected in the same Aeron directory.
+ * <p>
+ * 启动时发现该 aeron 目录里<b>已有活着的 driver</b>(CnC 文件的 liveness 时间戳仍在更新).
+ * 直接失败而非覆盖 —— 两个 driver 共用一个目录会互相破坏共享内存结构.
+ * <p>
+ * 若里面是残留的死 driver(时间戳早已停更), 则允许清理后启动.
+ */
 public class ActiveDriverException extends AeronException
 {
     private static final long serialVersionUID = 2539364003811295552L;

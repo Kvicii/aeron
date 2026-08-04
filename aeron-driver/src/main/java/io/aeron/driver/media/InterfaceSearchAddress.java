@@ -30,6 +30,16 @@ import static io.aeron.driver.media.NetworkUtil.findAddressOnInterface;
 import static java.lang.System.lineSeparator;
 import static java.util.Objects.requireNonNull;
 
+/**
+ * An interface specified by an address and subnet prefix to search for.
+ *
+ * @param address      to match against local interface addresses.
+ * @param subnetPrefix length of the subnet mask in bits.
+ *                     <p>
+ *                     URI 里按<b>网段</b>指定(如 {@code interface=192.168.0.0/24}): 不写死网卡名,
+ *                     而是让 driver 自己找哪块网卡落在这个网段里. 多台机器可以共用同一份配置,
+ *                     这是容器与多网卡环境的常用写法. 匹配规则见 {@code NetworkUtil}(最长前缀优先).
+ */
 record InterfaceSearchAddress(InetSocketAddress address, int subnetPrefix) implements UnresolvedInterface
 {
     private static final InterfaceSearchAddress WILDCARD = new InterfaceSearchAddress(new InetSocketAddress(0), 0);

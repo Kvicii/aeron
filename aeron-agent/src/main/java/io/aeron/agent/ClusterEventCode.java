@@ -25,6 +25,14 @@ import static io.aeron.agent.ClusterEventDissector.dissectNewLeadershipTerm;
 /**
  * Events that can be enabled for logging in the cluster module.
  */
+/**
+ * Event codes for cluster events that can be logged.
+ * <p>
+ * 集群可记录的事件: <b>选举状态转移</b>、新任期、投票、追赶、会话开关、快照、角色变更、终止等.
+ * <p>
+ * 这些是 Raft 状态机的内部动作, 平时只存在于内存中 —— 织入后才可观测,
+ * 是排查"选举为什么卡住""某节点为什么没跟上"最直接的手段.
+ */
 public enum ClusterEventCode implements EventCode
 {
     /**

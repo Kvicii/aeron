@@ -41,6 +41,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  *  |                                                               |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * 按 destination 的 registrationId 移除, 而非按 channel 字符串匹配 ——
+ * 端口为 0 等情况下 channel 会被解析改写, 用 id 才能稳妥定位到当初加的那一条.
  */
 public class DestinationByIdMessageFlyweight extends CorrelatedMessageFlyweight
 {

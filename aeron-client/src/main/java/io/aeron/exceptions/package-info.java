@@ -15,5 +15,10 @@
  */
 /**
  * Common exception used by Aeron which are all unchecked.
+ * <p>
+ * 全部为 unchecked: 低延迟路径上不希望被受检异常逼着写 try/catch, 也不希望它出现在方法签名里.
+ * <p>
+ * {@code AeronException} 带一个 {@code Category}(FATAL / ERROR / WARN), 由 errorHandler 据此决定
+ * 是终止 Agent 还是记录后继续 —— 这是"哪些错误该让进程死"的统一判据.
  */
 package io.aeron.exceptions;

@@ -54,6 +54,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * ...                                                              |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * driver→客户端: 有新的 image(某个发布者的流)可读了. 同样带 log 文件名供客户端 mmap,
+ * 加上 subscriberPosition 计数器 id 与 sourceIdentity(对端地址, 便于识别数据来自谁).
  */
 public class ImageBuffersReadyFlyweight
 {

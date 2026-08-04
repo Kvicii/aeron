@@ -22,6 +22,12 @@ import io.aeron.archive.codecs.ControlResponseCode;
  * happen later.
  */
 @FunctionalInterface
+/**
+ * Listener for control protocol responses from an archive.
+ * <p>
+ * 收控制响应(成功/错误/结果值)的回调. 异步用法里由它按 correlationId 认领自己的请求 ——
+ * 同步的 {@code AeronArchive} 内部也是这么做的, 只是把等待包在了方法里.
+ */
 public interface ControlEventListener
 {
     /**

@@ -27,6 +27,12 @@ import static io.aeron.Aeron.NULL_VALUE;
  * The highest position the Receiver has rebuilt up to on a session-channel-stream tuple while rebuilding the stream.
  * The stream is complete up to this point.
  */
+/**
+ * The position an image has rebuilt up to with no gaps.
+ * <p>
+ * <b>背压链第 6 环</b>: 已<b>连续无洞</b>重建到的位置, 订阅者只能读到这里.
+ * 它与 rcv-hwm 相等即无丢包; 落后即有洞待重传.
+ */
 public final class ReceiverPos
 {
     /**

@@ -44,6 +44,10 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  *  +---------------------------------------------------------------+
  * </pre>
  * @see ControlProtocolEvents
+ * <p>
+ * 请求 driver <b>自行终止</b>(运维用). 带一段 token, 由 driver 侧配置的 {@code TerminationValidator} 校验 ——
+ * 默认实现是<b>拒绝</b>({@code DefaultDenyTerminationValidator}), 必须显式换成允许的实现才生效,
+ * 避免任何能连上 CnC 文件的进程都能把 driver 关掉.
  */
 public class TerminateDriverFlyweight extends CorrelatedMessageFlyweight
 {

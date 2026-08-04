@@ -31,6 +31,12 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
 /**
  * Helper class to dissect log events.
  */
+/**
+ * Dissector for the common header and shared field types of log events.
+ * <p>
+ * 与 {@link CommonEventEncoder} 对称的解码侧: 解出时间戳、事件名与公共字段, 组件专属的 dissector
+ * 在此基础上追加自己的字段. 复用传入的 StringBuilder, 稳态零分配.
+ */
 public final class CommonEventDissector
 {
     private static final DateTimeFormatter DATE_TIME_FORMATTER = ofPattern("uuuu-MM-dd HH:mm:ss.SSSZ");

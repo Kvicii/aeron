@@ -21,6 +21,12 @@ import io.aeron.exceptions.AeronException;
 /**
  * Exception raised when using a {@link PersistentSubscription}.
  */
+/**
+ * Exception raised when a {@link PersistentSubscription} cannot continue.
+ * <p>
+ * "永不漏消息"的承诺无法兑现时抛出 —— 典型是所需数据<b>已被 archive 清理</b>(超出保留期),
+ * 或录制已停止. 此时只能由使用方决定跳过还是失败, 组件不会擅自跳过而破坏无洞保证.
+ */
 public final class PersistentSubscriptionException extends AeronException
 {
     private static final long serialVersionUID = -6953277621087533657L;

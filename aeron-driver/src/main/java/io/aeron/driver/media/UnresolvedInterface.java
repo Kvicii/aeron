@@ -23,6 +23,9 @@ import java.net.UnknownHostException;
 
 /**
  * Interface specification as found, for example, in the {@code interface=} channel parameter.
+ * <p>
+ * URI 里的 {@code interface=} 可以写成网段({@code 192.168.0.0/24})或网卡名, 二者形态不同,
+ * 于是先抽象成"未解析的网卡说明", 再由 {@code resolve} 统一算出实际网卡与地址({@link ResolvedInterface}).
  */
 sealed interface UnresolvedInterface permits InterfaceSearchAddress, NamedInterface
 {

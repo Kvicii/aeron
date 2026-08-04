@@ -33,6 +33,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * |                       Correlation ID                          |
  * |                                                               |
  * +---------------------------------------------------------------+
+ * <p>
+ * 本包多数消息的<b>基类</b>: 提供 clientId 与 correlationId 两个公共字段.
+ * clientId 让 driver 能在客户端超时后回收其名下全部资源; correlationId 让异步回来的响应与请求配对.
  */
 public class CorrelatedMessageFlyweight
 {

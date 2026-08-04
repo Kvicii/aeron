@@ -22,6 +22,11 @@ import java.io.File;
 /**
  * Default implementation of {@link TerminationValidator} that always allows termination.
  */
+/**
+ * Termination validator which allows all requests.
+ * <p>
+ * 一律放行. 仅适合测试或完全受控的环境 —— 生产环境用它等于让任何能访问 aeron 目录的进程都能关掉 driver.
+ */
 public class DefaultAllowTerminationValidator implements TerminationValidator
 {
     /**

@@ -26,6 +26,12 @@ import static io.aeron.Aeron.NULL_VALUE;
  * Count of back-pressure events (BPE)s a sender has experienced on a stream. This is a per-stream event count for
  * that which is aggregated in {@link SystemCounterDescriptor#SENDER_FLOW_CONTROL_LIMITS}.
  */
+/**
+ * The number of back-pressure events on a sender.
+ * <p>
+ * Sender 因流控上限而<b>发不出去</b>的次数(back-pressure events). 计数持续上涨说明对端消费不过来
+ * 或网络带宽不足 —— 与 snd-pos/snd-lmt 贴死互为印证.
+ */
 public final class SenderBpe
 {
     /**

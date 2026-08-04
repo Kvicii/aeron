@@ -18,6 +18,12 @@ package io.aeron.archive.client;
 /**
  * Interface for listening to events from the archive in response to requests.
  */
+/**
+ * Listener for control responses and recording descriptors.
+ * <p>
+ * 在 {@link ControlEventListener} 之上再加"收到一条录制描述符"的回调 ——
+ * 列目录这类<b>一问多答</b>的命令需要它.
+ */
 public interface ControlResponseListener extends RecordingDescriptorConsumer, ControlEventListener
 {
 }

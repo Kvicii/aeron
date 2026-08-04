@@ -30,6 +30,12 @@ import java.util.function.ToIntFunction;
  * The command is an immutable representation of what to run (the Action), and the description for that action
  * (used in help).
  */
+/**
+ * A command that can be executed by {@link ClusterTool}.
+ * <p>
+ * 把 CLI 的每个子命令(describe / list-members / snapshot / suspend …)包成一个对象:
+ * 含执行逻辑与帮助文本. 于是新增命令只是注册一项, 不必改动分发代码.
+ */
 public final class ClusterToolCommand
 {
     /**

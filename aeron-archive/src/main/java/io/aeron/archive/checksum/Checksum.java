@@ -20,6 +20,12 @@ package io.aeron.archive.checksum;
  * <p>
  * <b>Note:</b> Instances should be threadsafe and stateless.
  */
+/**
+ * Computes a checksum over a region of a buffer.
+ * <p>
+ * 录制时对每帧算校验和存进帧头保留字段, 回放或 verify 时重算比对 —— 用于发现<b>磁盘静默损坏</b>.
+ * 抽成接口以便换算法; 默认走 JDK 内建的 CRC32C(有硬件指令加速).
+ */
 public interface Checksum
 {
     /**

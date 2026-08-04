@@ -51,6 +51,9 @@ import static org.agrona.BitUtil.*;
  * ...                                                              |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * 客户端→driver: 申请分配一个计数器(带 typeId、key、label). 分配后的值写在共享内存,
+ * 因此别的进程立刻可见 —— 集群 commitPosition、Archive RecordingPos 都是这么发布出来的.
  */
 public class CounterMessageFlyweight extends CorrelatedMessageFlyweight
 {

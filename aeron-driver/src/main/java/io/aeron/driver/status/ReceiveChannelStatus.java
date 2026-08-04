@@ -24,6 +24,12 @@ import org.agrona.concurrent.status.CountersManager;
 /**
  * The status of a receiving channel endpoint represented as a counter value.
  */
+/**
+ * The status of a receive channel endpoint.
+ * <p>
+ * 接收端点是否正常(与 {@link SendChannelStatus} 对称). 组播加入失败、端口冲突会让它 ERRORED,
+ * 表现为"完全收不到数据"而非丢包.
+ */
 public final class ReceiveChannelStatus
 {
     /**

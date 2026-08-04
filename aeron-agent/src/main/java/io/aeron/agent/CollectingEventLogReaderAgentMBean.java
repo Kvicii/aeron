@@ -19,6 +19,12 @@ package io.aeron.agent;
  * MBean interface for a logging agent that stores events in memory and allows them to be periodically written
  * out. Useful within tests.
  */
+/**
+ * JMX interface for retrieving events collected by {@link CollectingEventLogReaderAgent}.
+ * <p>
+ * 经 JMX 暴露"取最近的事件"操作: 于是可以用 jconsole 之类的工具<b>从运行中的进程里捞日志</b>,
+ * 无需事先配置文件输出, 也无需重启.
+ */
 public interface CollectingEventLogReaderAgentMBean
 {
     /**

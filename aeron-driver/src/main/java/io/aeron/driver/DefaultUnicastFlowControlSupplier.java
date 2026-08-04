@@ -25,6 +25,11 @@ import static io.aeron.driver.Configuration.UNICAST_FLOW_CONTROL_STRATEGY;
  * Default supplier of {@link FlowControl} strategies for unicast streams via
  * {@link Configuration#UNICAST_FLOW_CONTROL_STRATEGY_PROP_NAME}.
  */
+/**
+ * Default supplier of unicast flow control strategies.
+ * <p>
+ * 单播默认走 {@link UnicastFlowControl}(取右边沿最大值); URI 显式指定 {@code fc=} 时按名字换成对应策略.
+ */
 public class DefaultUnicastFlowControlSupplier implements FlowControlSupplier
 {
     /**

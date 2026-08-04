@@ -23,6 +23,15 @@ import java.io.File;
  * Validate if the driver should terminate based on the provided token.
  */
 @FunctionalInterface
+/**
+ * Validator for whether a driver termination request should be honoured.
+ * <p>
+ * 任何能读写 CnC 文件的进程都可以发终止命令, 因此必须有一道<b>授权关卡</b>:
+ * 本接口据请求带的 token 决定放行与否.
+ * <p>
+ * 默认是 {@link DefaultDenyTerminationValidator}(<b>一律拒绝</b>) —— 安全默认值,
+ * 要用远程终止必须显式换成允许的实现并自己校验 token.
+ */
 public interface TerminationValidator
 {
     /**

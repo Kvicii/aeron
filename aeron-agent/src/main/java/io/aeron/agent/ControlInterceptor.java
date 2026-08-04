@@ -20,6 +20,13 @@ import org.agrona.DirectBuffer;
 
 import static io.aeron.agent.ArchiveEventLogger.LOGGER;
 
+/**
+ * ByteBuddy advice for logging archive control protocol responses.
+ * <p>
+ * 织在控制响应的发送点上, 记录 archive 回给客户端的结果.
+ * 与 {@link ArchiveInterceptor}(记请求)配对, 于是一次控制交互的两端都可见 ——
+ * 排查"请求发了没回应"时能确定卡在哪一侧.
+ */
 class ControlInterceptor
 {
     static class ControlRequest

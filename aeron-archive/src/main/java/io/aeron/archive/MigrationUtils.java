@@ -23,6 +23,12 @@ import java.nio.channels.FileChannel;
 
 import static java.nio.file.StandardOpenOption.*;
 
+/**
+ * Helpers shared by archive migration steps.
+ * <p>
+ * 各迁移步共用的动作: 建带版本头的新文件、原子替换旧文件、写迁移时间戳.
+ * <b>先写新文件再替换</b>而非就地改 —— 迁移中途崩溃时旧文件仍完好, 可重来.
+ */
 final class MigrationUtils
 {
     private static final String MIGRATION_TIMESTAMP_FILE_PREFIX = "migration-";

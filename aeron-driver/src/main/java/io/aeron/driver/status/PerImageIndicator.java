@@ -26,6 +26,12 @@ import static io.aeron.Aeron.NULL_VALUE;
  * Allocates {@link AtomicCounter} indicating a per {@link io.aeron.driver.PublicationImage} indication of presence for
  * {@link io.aeron.driver.CongestionControl}.
  */
+/**
+ * Base for counters that are allocated per image with a common key layout.
+ * <p>
+ * 每个 image 一份的指示器类计数器的公共基础: 统一 key 布局(registrationId + sessionId + streamId + channel),
+ * 于是外部工具能按同一套规则把计数器归到具体的流上.
+ */
 public final class PerImageIndicator
 {
     /**

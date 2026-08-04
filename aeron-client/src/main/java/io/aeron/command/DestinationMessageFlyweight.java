@@ -44,6 +44,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * ...                                                              |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * 客户端→driver: 给 MDC 手动模式的流<b>增删一个目的地</b>. ReplayMerge 的"先加 live 后减 replay"
+ * 与集群 follower 追赶用的正是这条命令.
  */
 public class DestinationMessageFlyweight extends CorrelatedMessageFlyweight
 {

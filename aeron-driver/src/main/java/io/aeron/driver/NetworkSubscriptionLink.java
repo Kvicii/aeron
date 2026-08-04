@@ -17,6 +17,12 @@ package io.aeron.driver;
 
 import io.aeron.driver.media.ReceiveChannelEndpoint;
 
+/**
+ * Subscription link for a stream received over the network.
+ * <p>
+ * 三种订阅链接之一(另两种是 IPC 与 spy): 走 UDP 收数据, 绑定到一个
+ * {@code ReceiveChannelEndpoint}, 匹配上的每条流会为它建一个 {@code PublicationImage}.
+ */
 class NetworkSubscriptionLink extends SubscriptionLink
 {
     private final boolean isReliable;

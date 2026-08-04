@@ -25,6 +25,12 @@ import static io.aeron.Aeron.NULL_VALUE;
 /**
  * The number of active receivers represented as a counter value.
  */
+/**
+ * The number of receivers tracked by a min/tagged multicast flow control strategy.
+ * <p>
+ * 组播木桶流控当前<b>跟踪着几个接收者</b>. 排障关键: 数量比预期少, 说明有接收者的 SM 没到
+ * (已超时被移出), 此时流控只按剩下的算 —— 那个"消失"的接收者其实正在丢数据.
+ */
 public final class FlowControlReceivers
 {
     private FlowControlReceivers()

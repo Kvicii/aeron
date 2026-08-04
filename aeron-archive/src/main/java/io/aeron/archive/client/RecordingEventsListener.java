@@ -18,6 +18,12 @@ package io.aeron.archive.client;
 /**
  * Event listener for observing the status of recordings for an Archive.
  */
+/**
+ * Listener for recording progress events from the archive's events stream.
+ * <p>
+ * 订阅 archive 的<b>录制事件广播流</b>(STARTED/PROGRESS/STOPPED)时的回调.
+ * 与控制流的信号不同, 这条流是公开广播的, 任何旁观者都能订阅而无需建控制会话.
+ */
 public interface RecordingEventsListener
 {
     /**

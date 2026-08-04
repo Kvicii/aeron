@@ -18,6 +18,12 @@ package io.aeron.archive;
 import org.agrona.concurrent.UnsafeBuffer;
 
 @FunctionalInterface
+/**
+ * Simplified fragment handler without the {@code Header} parameter.
+ * <p>
+ * 内部用的精简回调: 回放读取时只关心 (buffer, offset, length), 不需要帧头视图.
+ * 少一个参数即少一次对象传递, 也让实现方无需理解 Header 的语义.
+ */
 interface SimpleFragmentHandler
 {
     /**

@@ -24,6 +24,11 @@ import org.agrona.concurrent.status.AtomicCounter;
 /**
  * Supply a debug implementation of a {@link SendChannelEndpoint} for testing loss.
  */
+/**
+ * Supplier of {@link DebugSendChannelEndpoint} for loss simulation.
+ * <p>
+ * 把发送端点换成带丢包注入的版本. 配置上替换 supplier 即可, 无需改动 driver 主逻辑.
+ */
 public class DebugSendChannelEndpointSupplier implements SendChannelEndpointSupplier
 {
     /**

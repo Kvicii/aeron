@@ -36,6 +36,8 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  *  +---------------------------------------------------------------+
  * </pre>
  * @since 1.49.0
+ * <p>
+ * 上一条命令的响应, 回带一个可用的 sessionId.
  */
 public class NextAvailableSessionIdFlyweight
 {

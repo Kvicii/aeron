@@ -20,6 +20,12 @@ import org.agrona.concurrent.status.Position;
 /**
  * Consumption position a subscriber has got to within a {@link SubscriptionLink}.
  */
+/**
+ * Pairing of a subscription link with its position counter on a stream.
+ * <p>
+ * 把"哪个订阅"与"它的位置计数器"绑在一起. 建 Image 时要把这组信息回给客户端,
+ * 客户端据此知道自己该从哪个计数器读写消费进度.
+ */
 final class SubscriberPosition
 {
     private final SubscriptionLink subscriptionLink;

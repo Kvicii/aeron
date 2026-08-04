@@ -23,6 +23,12 @@ import org.agrona.concurrent.status.AtomicCounter;
  * Supplier of channel endpoints which extend {@link SendChannelEndpoint} to add specialised behaviour for the sender.
  */
 @FunctionalInterface
+/**
+ * Supplier of {@link io.aeron.driver.media.SendChannelEndpoint} instances.
+ * <p>
+ * 端点可替换的扩展点: 默认给标准实现, 测试时换成带丢包注入的 Debug 子类
+ * (见 {@code DebugChannelEndpointConfiguration}) —— 收发主逻辑一行不改就能模拟恶劣网络.
+ */
 public interface SendChannelEndpointSupplier
 {
     /**

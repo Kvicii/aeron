@@ -23,6 +23,12 @@ import static org.agrona.BitUtil.SIZE_OF_BYTE;
 import static org.agrona.BitUtil.SIZE_OF_INT;
 import static org.agrona.BitUtil.SIZE_OF_LONG;
 
+/**
+ * Encoder for archive events into the log ring buffer.
+ * <p>
+ * archive 事件的编码侧, 与 {@link DriverEventEncoder} 同构. 控制请求多为 SBE 消息,
+ * 这里通常整段拷进环形缓冲, 由 dissector 那边再用 SBE decoder 解开.
+ */
 final class ArchiveEventEncoder
 {
     private ArchiveEventEncoder()

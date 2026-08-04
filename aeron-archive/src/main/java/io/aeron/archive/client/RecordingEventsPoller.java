@@ -28,6 +28,12 @@ import org.agrona.DirectBuffer;
 /**
  * Encapsulate the polling and decoding of recording events.
  */
+/**
+ * Poller for recording progress events with controlled polling semantics.
+ * <p>
+ * 与 {@code RecordingEventsAdapter} 的差别: 它用 <b>controlled poll</b>,
+ * 一次只取一条事件并可 ABORT —— 于是调用方能自行控制消费节奏, 不会被事件洪流冲垮.
+ */
 public final class RecordingEventsPoller implements ControlledFragmentHandler
 {
     private final MessageHeaderDecoder messageHeaderDecoder = new MessageHeaderDecoder();

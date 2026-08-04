@@ -34,6 +34,12 @@ import org.agrona.MutableDirectBuffer;
  *  +---------------------------------------------------------------+
  * </pre>
  */
+/**
+ * Command to remove a counter registration.
+ * <p>
+ * 释放计数器. 释放后该 counterId <b>可能被重新分配给别人</b>, 因此持有 ReadableCounter 的一方
+ * 必须靠 registrationId 校验身份, 否则会读到无关数据.
+ */
 public class RemoveCounterFlyweight extends RemoveMessageFlyweight
 {
     /**

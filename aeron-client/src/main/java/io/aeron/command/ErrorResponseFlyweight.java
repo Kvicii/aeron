@@ -35,6 +35,10 @@ import org.agrona.*;
  * ...                                                              |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * driver→客户端: 某条命令失败. 带 errorCode(见 {@code ErrorCode})与文本说明,
+ * 客户端按 correlationId 找到对应请求并抛 {@code RegistrationException} ——
+ * 这是"建流失败"能在调用处就地报错的原因.
  */
 public class ErrorResponseFlyweight
 {

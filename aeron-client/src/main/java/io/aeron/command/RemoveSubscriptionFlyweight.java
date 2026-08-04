@@ -34,6 +34,11 @@ import org.agrona.MutableDirectBuffer;
  *  +---------------------------------------------------------------+
  * </pre>
  */
+/**
+ * Command to remove a subscription registration.
+ * <p>
+ * 移除 subscription: 解除该订阅与所有 Image 的绑定; 若某条流再无订阅者, 其 Image 也随之回收.
+ */
 public class RemoveSubscriptionFlyweight extends RemoveMessageFlyweight
 {
     /**

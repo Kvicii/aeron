@@ -22,6 +22,12 @@ import io.aeron.exceptions.AeronException;
  * A means to capture an Archive event of significance that does not require a stack trace, so it can be lighter-weight
  * and take up less space in a {@link org.agrona.concurrent.errors.DistinctErrorLog}.
  */
+/**
+ * An event of note from the archive which is not an error.
+ * <p>
+ * <b>只记账不带栈</b>的事件(与 {@code ArchiveException} 相对): 用于"值得记录但不算失败"的情况.
+ * 不带栈是因为它可能高频发生, 采栈的开销与噪音都不划算.
+ */
 public class ArchiveEvent extends AeronEvent
 {
     private static final long serialVersionUID = 6814756736866124884L;

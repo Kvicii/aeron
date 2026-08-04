@@ -22,6 +22,11 @@ import org.agrona.concurrent.status.AtomicCounter;
 /**
  * Supply the default implementation of the {@link ReceiveChannelEndpoint}.
  */
+/**
+ * Default supplier which creates standard receive channel endpoints.
+ * <p>
+ * 生产默认: 直接给标准 {@code ReceiveChannelEndpoint}.
+ */
 public class DefaultReceiveChannelEndpointSupplier implements ReceiveChannelEndpointSupplier
 {
     /**

@@ -27,6 +27,12 @@ import static io.aeron.Aeron.NULL_VALUE;
  * The limit as a position in bytes applied to publishers on a session-channel-stream tuple. Publishers will experience
  * back pressure when this position is passed as a means of flow control.
  */
+/**
+ * The limit as a position in bytes applied to publishers on a session-channel-stream tuple.
+ * <p>
+ * <b>背压链第 2 环, 也是真正生效的闸门</b>: 发布者写到这里就必须停(offer 返回 BACK_PRESSURED).
+ * 由 conductor 按最慢订阅者位置加一个窗口算出 —— 这是"消费者慢会拖住生产者"的落点.
+ */
 public final class PublisherLimit
 {
     /**

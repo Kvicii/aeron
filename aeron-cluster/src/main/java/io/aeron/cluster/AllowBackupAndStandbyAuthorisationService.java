@@ -25,6 +25,12 @@ import io.aeron.security.AuthorisationService;
  * An {@link AuthorisationService} that allows the actions required by Cluster Backup
  * and Aeron Cluster Standby.
  */
+/**
+ * Authorisation service that permits only backup and standby snapshot queries.
+ * <p>
+ * 最小授权面: 只放行热备与 standby 快照相关的查询, 其余控制动作一律拒绝.
+ * 于是备份节点能拿到它需要的东西, 却<b>无法对集群做任何改动</b> —— 最小权限原则的落地.
+ */
 public enum AllowBackupAndStandbyAuthorisationService implements AuthorisationService
 {
     /**

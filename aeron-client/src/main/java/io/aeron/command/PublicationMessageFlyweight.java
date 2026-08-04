@@ -42,6 +42,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * ...                                                              |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * 客户端→driver: 请求建立一条 publication, 携带 channel URI 与 streamId.
+ * driver 据此解析 URI、建 log 文件, 再用 {@link PublicationBuffersReadyFlyweight} 回执.
  */
 public class PublicationMessageFlyweight extends CorrelatedMessageFlyweight
 {

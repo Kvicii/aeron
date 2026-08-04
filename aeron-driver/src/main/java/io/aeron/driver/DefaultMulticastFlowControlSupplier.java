@@ -25,6 +25,12 @@ import static io.aeron.driver.Configuration.MULTICAST_FLOW_CONTROL_STRATEGY;
  * Default supplier of {@link FlowControl} strategies for multicast streams which supports defining the strategy in
  * the channel URI as a priority over {@link Configuration#MULTICAST_FLOW_CONTROL_STRATEGY_PROP_NAME}.
  */
+/**
+ * Default supplier of multicast flow control strategies.
+ * <p>
+ * 组播默认走 {@link MaxMulticastFlowControl}(最快者主导, 慢的自己丢) ——
+ * 组播的典型场景是一对多分发, 不该让一个慢接收者拖住全体. 需要"谁都不落下"时用 URI 指定 {@code fc=min}.
+ */
 public class DefaultMulticastFlowControlSupplier implements FlowControlSupplier
 {
     /**

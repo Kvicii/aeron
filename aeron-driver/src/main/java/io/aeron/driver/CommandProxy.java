@@ -19,6 +19,14 @@ import org.agrona.concurrent.AgentTerminationException;
 import org.agrona.concurrent.OneToOneConcurrentArrayQueue;
 import org.agrona.concurrent.status.AtomicCounter;
 
+/**
+ * Base for proxies that offer commands into an agent's command queue.
+ * <p>
+ * {@code SenderProxy} 与 {@code ReceiverProxy} 的公共基类: 持有目标线程的命令队列与失败计数器.
+ * <p>
+ * 关键取舍在<b>队列满时怎么办</b> —— 不阻塞、不丢弃, 而是计数并让上层把它当作背压
+ * (conductor 因此暂停受理新的客户端命令), 使压力如实传导回客户端.
+ */
 abstract class CommandProxy
 {
     final OneToOneConcurrentArrayQueue<Runnable> commandQueue;

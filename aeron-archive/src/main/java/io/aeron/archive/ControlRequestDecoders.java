@@ -17,6 +17,12 @@ package io.aeron.archive;
 
 import io.aeron.archive.codecs.*;
 
+/**
+ * Holder of pre-allocated SBE decoders for control protocol requests.
+ * <p>
+ * 每种控制请求一个 SBE decoder, <b>预先分配好复用</b>: 每条请求只 wrap 不新建对象.
+ * 控制流虽不是数据热路径, 但 archive 是长跑进程, 逐条分配同样会积累 GC 压力.
+ */
 class ControlRequestDecoders
 {
     final MessageHeaderDecoder header = new MessageHeaderDecoder();

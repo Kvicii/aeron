@@ -31,6 +31,11 @@ import java.nio.ByteBuffer;
 /**
  * Debug implementation which can introduce loss.
  */
+/**
+ * Receive channel endpoint that can drop incoming frames to simulate loss.
+ * <p>
+ * 在接收路径上丢帧, 制造 gap 以验证 NAK 重传、非可靠流填洞与 hwm/rebuild 位置的推进.
+ */
 public class DebugReceiveChannelEndpoint extends ReceiveChannelEndpoint
 {
     private final LossGenerator dataLossGenerator;

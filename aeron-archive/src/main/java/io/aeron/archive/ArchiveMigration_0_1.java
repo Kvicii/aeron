@@ -36,6 +36,11 @@ import java.nio.file.attribute.FileTime;
 import static io.aeron.archive.MigrationUtils.fullVersionString;
 import static io.aeron.archive.codecs.RecordingState.INVALID;
 
+/**
+ * Migration step from archive version 0 to 1.
+ * <p>
+ * Catalog 磁盘格式的第一次演进. 迁移就地改写文件, 因此 ArchiveTool 会要求 archive 处于停止状态.
+ */
 class ArchiveMigration_0_1 implements ArchiveMigrationStep
 {
     private static final int MINIMUM_VERSION = SemanticVersion.compose(1, 0, 0);

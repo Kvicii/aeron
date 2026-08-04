@@ -20,6 +20,11 @@ import io.aeron.driver.media.UdpChannel;
 /**
  * Supplier of {@link MinMulticastFlowControl} strategy implementations.
  */
+/**
+ * Supplier that always provides {@link MinMulticastFlowControl}.
+ * <p>
+ * 强制全部组播流走 min(木桶)策略: 迁就最慢接收者, 谁都不丢数据, 代价是一个慢节点拖累全体带宽.
+ */
 public class MinMulticastFlowControlSupplier implements FlowControlSupplier
 {
     /**

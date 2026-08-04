@@ -19,6 +19,11 @@ package io.aeron.archive;
  * Tool for inspecting and performing administrative tasks on an {@link Archive} and its contents which is described in
  * the {@link Catalog}. The tool delegates to {@link ArchiveTool}.
  */
+/**
+ * Deprecated entry point retained for compatibility; use {@link ArchiveTool} instead.
+ * <p>
+ * 旧名字的命令行入口, 现已转由 {@link ArchiveTool} 提供全部功能. 保留只为兼容既有脚本.
+ */
 public final class CatalogTool
 {
     private CatalogTool()

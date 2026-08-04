@@ -25,6 +25,13 @@ import org.agrona.concurrent.status.UnsafeBufferPosition;
  * The position an individual Subscriber has reached on a session-channel-stream tuple. It is possible to have multiple
  * Subscribers on the same machine tracked by a {@link io.aeron.driver.MediaDriver}.
  */
+/**
+ * The position a subscriber has consumed up to on an image.
+ * <p>
+ * <b>背压链末环, 也是闭环的起点</b>: 订阅者读到哪. 每个订阅者一份;
+ * 其中<b>最慢的那个</b>反过来决定发布者的 pub-lmt —— 于是消费慢会一路传导回生产端.
+ * 非 tether 的订阅不参与这个计算(见 {@code UntetheredSubscription}).
+ */
 public final class SubscriberPos
 {
     /**

@@ -20,6 +20,12 @@ import io.aeron.driver.media.UdpChannel;
 /**
  * Supplier of {@link TaggedMulticastFlowControl} implementation strategies.
  */
+/**
+ * Supplier that always provides {@link TaggedMulticastFlowControl}.
+ * <p>
+ * 强制走 tagged 策略: <b>只有打了指定 group tag 的接收者参与流控</b>, 其余接收者跟不上就自己丢.
+ * 于是可以做到"关键副本不落下, 旁观者不拖累" —— 集群里让共识成员参与、监控不参与, 用的就是它.
+ */
 public class TaggedMulticastFlowControlSupplier implements FlowControlSupplier
 {
     /**

@@ -19,5 +19,14 @@
  * <p>
  * A client can be created by invoking {@link io.aeron.Aeron#connect()} for default setting or via
  * {@link io.aeron.Aeron#connect(io.aeron.Aeron.Context)} to override the defaults or system properties.
+ * <p>
+ * <b>理解本包的关键是分清两条通路</b>:
+ * <ul>
+ *     <li><b>控制面</b> —— {@link io.aeron.Aeron} 经 CnC 文件的环形/广播缓冲与 media driver 一问一答
+ *     (建流、加 destination、关闭). 慢, 但不在数据路径上;</li>
+ *     <li><b>数据面</b> —— {@link io.aeron.Publication} 与 {@link io.aeron.Subscription} 直接读写
+ *     mmap 进来的 log buffer, <b>完全不经过 driver</b>. 这是 Aeron 低延迟的根本.</li>
+ * </ul>
+ * 换言之 driver 只负责"把管道搭好", 搭好之后数据就在共享内存里自己流动.
  */
 package io.aeron;

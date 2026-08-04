@@ -32,5 +32,17 @@
  *     <li><b>Replay Merge:</b> allows a late joining subscriber of a recorded stream to replay a recording and then
  *     merge with the live multicast stream for cut over if the consumer is fast enough to keep up.</li>
  * </ul>
+ * <p>
+ * <b>理解 Archive 的三个要点</b>:
+ * <ul>
+ *     <li><b>录制是"原样落盘"</b> —— 磁盘上就是一帧帧带完整帧头的 term 内容, 与内存布局一致.
+ *     于是回放不需要反序列化, 按 position 算出文件与偏移直接读, 接近线速;</li>
+ *     <li><b>Archive 自己也是普通 Aeron 客户端</b> —— 它订阅被录的流、发布回放的流, 全经 media driver.
+ *     控制协议同样跑在 Aeron 上;</li>
+ *     <li><b>Catalog 是元数据账本</b> —— 变长记录 + 内存索引, 头部最后写 VALID 以保证崩溃安全,
+ *     崩溃后 stopPosition 由扫描段文件回补.</li>
+ * </ul>
+ * 内部一切长流程(录制、回放、复制、列目录、删段)都是 {@code Session}, 由 conductor 分期驱动 ——
+ * 单写入者不变量因此得以保持, 也不会有任何一个操作长时间霸占线程.
  */
 package io.aeron.archive;

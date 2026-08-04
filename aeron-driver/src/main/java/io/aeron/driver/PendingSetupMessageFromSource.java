@@ -21,6 +21,14 @@ import java.net.InetSocketAddress;
 
 import static io.aeron.driver.DataPacketDispatcher.SessionState.PENDING_SETUP_FRAME;
 
+/**
+ * Tracks a pending request for a SETUP frame from a source.
+ * <p>
+ * 收到未知 session 的数据帧时无法建 Image(缺 initialTermId/termLength/mtu 等坐标),
+ * driver 于是回一个带 SEND_SETUP 标志的 SM 向源<b>讨要 SETUP</b>, 并用本类记下这次请求.
+ * <p>
+ * 有超时与冷却: 讨要不到就放弃, 避免对一个已经不存在的源无限重复请求.
+ */
 final class PendingSetupMessageFromSource
 {
     private final int sessionId;

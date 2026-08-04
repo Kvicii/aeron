@@ -45,6 +45,14 @@ import static org.agrona.BitUtil.SIZE_OF_INT;
  * itself into JMX and allow users to switch on and off capture of log events in memory and allows the user
  * to periodically write them to a file.
  */
+/**
+ * Event log reader that collects events in memory and exposes them via JMX.
+ * <p>
+ * 与写文件的 {@code EventLogReaderAgent} 相对: 把事件<b>攒在内存环形缓冲</b>里, 经 JMX 按需取走.
+ * <p>
+ * 适合"平时开着、出问题时才捞最近一段"的用法 —— 不产生日志文件, 也不必担心写满磁盘;
+ * 代价是只保留最近 N 条, 更早的会被覆盖.
+ */
 public final class CollectingEventLogReaderAgent implements Agent, CollectingEventLogReaderAgentMBean
 {
     /**

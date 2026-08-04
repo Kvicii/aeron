@@ -24,6 +24,15 @@ import static io.aeron.agent.DriverEventDissector.*;
 /**
  * Events and codecs for encoding/decoding events recorded to the {@link EventConfiguration#EVENT_RING_BUFFER}.
  */
+/**
+ * Event codes for media driver events that can be logged.
+ * <p>
+ * driver 可记录的全部事件清单: 帧收发(FRAME_IN/FRAME_OUT)、客户端命令与回执、
+ * Image 与 Publication 的建立/移除、名字解析、流控与拥塞事件等.
+ * <p>
+ * 配置里按名字或 {@code all} 启用, <b>未启用的事件对应的插桩根本不会被织入</b> —— 因此是真正的零开销.
+ * 帧级事件(FRAME_*) 量极大, 通常只在定位问题时临时开.
+ */
 public enum DriverEventCode implements EventCode
 {
     /**

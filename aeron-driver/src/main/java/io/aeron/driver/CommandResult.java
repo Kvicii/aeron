@@ -17,6 +17,14 @@ package io.aeron.driver;
 
 import org.agrona.LangUtil;
 
+/**
+ * Result holder for a command that may complete asynchronously.
+ *
+ * @param <T> type of the result value.
+ *            <p>
+ *            承载跨线程命令的结果. driver 内部很多操作要绕到别的线程执行(见各 Proxy),
+ *            发起方需要一个地方接结果, 由本类持有并在完成时置位.
+ */
 final class CommandResult<T>
 {
     private volatile T value;

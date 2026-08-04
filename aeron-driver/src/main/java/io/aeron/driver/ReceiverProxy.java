@@ -26,6 +26,13 @@ import java.net.InetSocketAddress;
 /**
  * Proxy for offering into the {@link Receiver} Thread's command queue.
  */
+/**
+ * Proxy for offering into the Receiver thread's command queue.
+ * <p>
+ * conductor → Receiver 线程的命令通道(与 {@code SenderProxy} 同构):
+ * 让 Receiver 接管新 Image、注册/注销订阅、增删 destination.
+ * 队列满时计数并视为背压, conductor 会暂停受理新的客户端命令.
+ */
 final class ReceiverProxy extends CommandProxy
 {
     private Receiver receiver;

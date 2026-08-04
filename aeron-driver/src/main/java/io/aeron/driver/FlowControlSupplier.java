@@ -21,6 +21,13 @@ import io.aeron.driver.media.UdpChannel;
  * Supplier of {@link FlowControl} strategies to be employed by senders for publications.
  */
 @FunctionalInterface
+/**
+ * Supplier of a {@link FlowControl} strategy for a stream.
+ * <p>
+ * 每条流建立时调一次, 据 channel URI 的 {@code fc=} 参数<b>挑选流控策略</b>.
+ * 做成工厂而非固定实现, 是因为同一个 driver 上不同的流往往需要不同取舍 ——
+ * 行情流用 max(不被慢接收者拖累), 关键复制流用 min(保证谁都不落下).
+ */
 public interface FlowControlSupplier
 {
     /**

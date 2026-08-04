@@ -18,6 +18,13 @@ package io.aeron.driver.media;
 /**
  * Represents the control mode specified on a channel URI.
  */
+/**
+ * Control mode for MDC (Multi-Destination-Cast) channels.
+ * <p>
+ * MDC 的目的地由谁决定: {@code MANUAL} 由应用显式增删(ReplayMerge、集群追赶用),
+ * {@code DYNAMIC} 由订阅方主动来连、发送方自动记下(适合订阅者数量与地址不固定的场景),
+ * {@code RESPONSE} 是响应通道模式. {@code NONE} 即非 MDC.
+ */
 public enum ControlMode
 {
     /**

@@ -33,6 +33,14 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
 /**
  * Helper class for encoding log events.
  */
+/**
+ * Encoder for the common header and shared field types of log events.
+ * <p>
+ * 所有事件共用的编码部分: 时间戳、原始长度与截断后长度、以及字符串/地址等公共字段.
+ * <p>
+ * <b>超长内容会被截断</b>而非丢弃整条事件 —— 环形缓冲容量有限, 保住"发生过什么"比保住完整内容更重要;
+ * 解码时会标出被截断的长度.
+ */
 public final class CommonEventEncoder
 {
     /**

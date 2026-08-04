@@ -54,6 +54,9 @@ import static org.agrona.BitUtil.*;
  * ...                                                              |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * 获取或创建<b>静态计数器</b>: 与普通计数器的区别是它<b>不随客户端断开而回收</b>,
+ * 按 (typeId, registrationId) 幂等复用. 适合跨客户端重启仍需连续观测的指标.
  */
 public class StaticCounterMessageFlyweight extends CorrelatedMessageFlyweight
 {

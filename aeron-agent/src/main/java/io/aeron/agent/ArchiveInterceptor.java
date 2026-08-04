@@ -22,6 +22,12 @@ import static io.aeron.agent.ArchiveEventLogger.LOGGER;
 /**
  * Intercepts calls in the archive which relate to state changes.
  */
+/**
+ * ByteBuddy advice woven into archive methods to emit events.
+ * <p>
+ * archive 的插桩点集合: 控制请求受理、录制/回放会话状态转移、复制信号.
+ * 与其他 Interceptor 一样, advice 必须极简且不抛异常 —— 它运行在被插桩方法的入口.
+ */
 class ArchiveInterceptor
 {
     static class ReplaySessionStateChange

@@ -19,6 +19,13 @@ import io.aeron.security.SessionProxy;
 
 import static io.aeron.archive.codecs.ControlResponseCode.OK;
 
+/**
+ * Proxy given to the {@link io.aeron.security.Authenticator} to update a control session's auth state.
+ * <p>
+ * 认证器经它把裁决<b>写回会话</b>: authenticate(通过, 带 principal) / challenge(要挑战) / reject(拒绝).
+ * <p>
+ * 代理只在单次回调内有效 —— 认证器不该长期持有会话引用, 这样会话生命周期仍完全由 archive 掌控.
+ */
 class ControlSessionProxy implements SessionProxy
 {
     private final ControlResponseProxy controlResponseProxy;

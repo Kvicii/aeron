@@ -20,6 +20,13 @@ import java.io.IOException;
 /**
  * A request to allocate a resource (e.g. log buffer) failed due to insufficient storage space available.
  */
+/**
+ * Exception raised when there is insufficient storage space for a log buffer or recording.
+ * <p>
+ * 磁盘空间不足. Aeron 的 log buffer 按 term 长度预留、Archive 的 segment 也要落盘,
+ * 空间耗尽会让 driver 或 archive 陷入无法恢复的状态 —— 因此建流前就检查余量并<b>提前拒绝</b>,
+ * 而不是写到一半才失败(见 {@code FileStoreLogFactory} 与集群打快照时的致命终止逻辑).
+ */
 public class StorageSpaceException extends AeronException
 {
     private static final long serialVersionUID = -552384561600482276L;

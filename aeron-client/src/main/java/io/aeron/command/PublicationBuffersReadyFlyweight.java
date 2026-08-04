@@ -48,6 +48,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * ...                                                              |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * driver→客户端: publication 已就绪. <b>关键字段是 log 文件名</b> —— 客户端据它 mmap 同一份 log buffer,
+ * 从此发送数据不再经过 driver. 另带 sessionId 与 publisherLimit 计数器 id(背压上限从哪读).
  */
 public class PublicationBuffersReadyFlyweight
 {

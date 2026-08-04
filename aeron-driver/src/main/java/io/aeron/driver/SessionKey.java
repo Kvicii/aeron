@@ -18,6 +18,12 @@ package io.aeron.driver;
 /**
  * Key used to identify a session instance of a stream.
  */
+/**
+ * Key identifying a stream by session, stream id, and channel.
+ * <p>
+ * 作为 map 的键定位一条流. 实现了 equals/hashCode ——
+ * driver 内部很多"这条流已经存在吗"的判断都靠它, 而不是逐字段比较.
+ */
 final class SessionKey
 {
     int sessionId;

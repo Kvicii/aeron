@@ -20,6 +20,15 @@ import org.agrona.concurrent.AgentTerminationException;
 /**
  * Used to terminate the {@link org.agrona.concurrent.Agent} within a cluster in an expected/unexpected fashion.
  */
+/**
+ * Exception raised to terminate a cluster node in an orderly fashion.
+ * <p>
+ * 用异常来<b>终止 Agent</b>是 Agrona 的约定(继承 AgentTerminationException):
+ * 抛出后 AgentRunner 停止循环并走关闭流程.
+ * <p>
+ * 集群的有序关停靠它: 所有节点在<b>同一个日志位置</b>停下, 状态才一致 ——
+ * 因此不是 kill 进程, 而是让终止指令沿日志传播到每个节点(见 {@code ClusterTermination}).
+ */
 public class ClusterTerminationException extends AgentTerminationException
 {
     private static final long serialVersionUID = -2705156056823180407L;

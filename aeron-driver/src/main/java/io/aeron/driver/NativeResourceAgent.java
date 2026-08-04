@@ -27,6 +27,15 @@ import org.agrona.concurrent.status.AtomicCounter;
 import java.net.InetSocketAddress;
 import java.util.ArrayDeque;
 
+/**
+ * Agent that releases native resources such as mapped files off the conductor thread.
+ * <p>
+ * 专门<b>异步释放本地资源</b>(unmap log 文件、关 socket)的 Agent. 这些操作可能触发系统调用甚至阻塞,
+ * 放在 conductor 线程做会造成毛刺 —— 于是交给它在自己的线程慢慢做, conductor 只管排队.
+ * <p>
+ * unmap 尤其危险: 若还有线程在读那块内存, 直接释放会 SIGSEGV 且 JVM 无法捕获,
+ * 因此配合 linger 延迟, 等引用者退出后才真正释放.
+ */
 final class NativeResourceAgent implements Agent
 {
     private final ArrayDeque<RawLog> logBuffersToFree = new ArrayDeque<>();

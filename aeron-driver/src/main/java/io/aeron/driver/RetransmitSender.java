@@ -19,6 +19,12 @@ package io.aeron.driver;
  * Handler for sending a retransmit.
  */
 @FunctionalInterface
+/**
+ * Callback for sending a retransmit of a range of a term.
+ * <p>
+ * {@code RetransmitHandler} 决定"何时重传"后, 经本回调让 {@code NetworkPublication} 真正把那段数据重发.
+ * 决策与执行分离, 于是重传抑制逻辑可以独立测试, 也能被不同的发送实现复用.
+ */
 public interface RetransmitSender
 {
     /**

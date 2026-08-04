@@ -36,6 +36,12 @@ import static net.bytebuddy.matcher.ElementMatchers.named;
  * Implementation of a component logger for archive log events.
  */
 @Versioned
+/**
+ * Implementation of a component logger for archive log events.
+ * <p>
+ * 决定给 archive 装哪些插桩、以及事件如何解码(与 driver/cluster 的同名实现同构).
+ * 一个事件都没启用时不做任何织入 —— 未开日志的 archive 零开销.
+ */
 public final class ArchiveComponentLogger implements ComponentLogger
 {
     static final EnumSet<ArchiveEventCode> ENABLED_EVENTS = EnumSet.noneOf(ArchiveEventCode.class);

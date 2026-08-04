@@ -24,6 +24,12 @@ import org.agrona.concurrent.status.CountersManager;
 /**
  * The status of a sending channel endpoint represented as a counter value.
  */
+/**
+ * The status of a send channel endpoint.
+ * <p>
+ * 发送端点是否正常. 端口被占用、网卡不存在这类<b>绑定失败</b>会让它变成 ERRORED ——
+ * 此时数据根本没发出去, 先看这个计数器能少走很多弯路.
+ */
 public final class SendChannelStatus
 {
     /**

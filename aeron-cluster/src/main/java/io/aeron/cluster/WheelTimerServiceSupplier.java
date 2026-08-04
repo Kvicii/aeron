@@ -22,6 +22,12 @@ import static org.agrona.BitUtil.findNextPositivePowerOfTwo;
 /**
  * Supplies an instance of a {@link WheelTimerService} based on the configuration given to the constructor.
  */
+/**
+ * Supplier of {@link WheelTimerService}.
+ * <p>
+ * 选<b>时间轮</b>实现: 增删 O(1), 定时器极多时更快. 代价是<b>同一 tick 内的到期顺序不保证</b>,
+ * 重启后也可能不同 —— 若业务逻辑依赖定时器触发次序, 会破坏确定性, 此时应改用优先队列实现.
+ */
 public class WheelTimerServiceSupplier implements TimerServiceSupplier
 {
     private final TimeUnit timeUnit;

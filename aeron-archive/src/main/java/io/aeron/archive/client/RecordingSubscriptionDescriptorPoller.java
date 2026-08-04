@@ -29,6 +29,12 @@ import org.agrona.ErrorHandler;
  * @see ArchiveProxy#listRecordingSubscriptions(int, int, String, int, boolean, long, long)
  * @see AeronArchive#listRecordingSubscriptions(int, int, String, int, boolean, RecordingSubscriptionDescriptorConsumer)
  */
+/**
+ * Poller for descriptors of active recording subscriptions.
+ * <p>
+ * 与 {@code RecordingDescriptorPoller} 同构, 但收的是"<b>正在录制的订阅</b>"而非历史录制描述符 ——
+ * 用于回答"这条流现在有没有在录", 而不是"录过什么".
+ */
 public final class RecordingSubscriptionDescriptorPoller
 {
     private final MessageHeaderDecoder messageHeaderDecoder = new MessageHeaderDecoder();

@@ -23,6 +23,14 @@ import org.agrona.MutableDirectBuffer;
  * @param <T> the type of the event
  */
 @FunctionalInterface
+/**
+ * Function that decodes an encoded event into human readable text.
+ *
+ * @param <E> type of the event code.
+ *            <p>
+ *            每个事件码<b>自带</b>一个解码函数, 而不是靠一个巨大的 switch 分发 ——
+ *            于是新增事件只需在枚举里加一项并给出解码方式, 读取侧代码不动.
+ */
 public interface DissectFunction<T>
 {
     /**

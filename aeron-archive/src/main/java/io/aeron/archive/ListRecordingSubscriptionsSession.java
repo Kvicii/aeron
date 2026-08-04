@@ -19,6 +19,12 @@ import io.aeron.Aeron;
 import io.aeron.Subscription;
 import org.agrona.collections.Object2ObjectHashMap;
 
+/**
+ * Session to list active recording subscriptions.
+ * <p>
+ * 列的是<b>正在录制的订阅</b>(即 startRecording 建立的那些), 与列 catalog 里的历史录制不同 ——
+ * 排查"这条流到底有没有在录"时看它.
+ */
 class ListRecordingSubscriptionsSession implements Session
 {
     private final long correlationId;

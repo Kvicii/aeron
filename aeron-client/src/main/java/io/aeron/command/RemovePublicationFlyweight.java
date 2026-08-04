@@ -38,6 +38,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  *  |                                                               |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * 移除 publication. driver 侧减一个引用({@code PublicationLink}), 归零后底层资源才进 linger 并回收.
+ * 可带 revoke 标志: 立即作废而非正常结束, 让订阅方知道这是被撤销的流.
  */
 public class RemovePublicationFlyweight extends RemoveMessageFlyweight
 {

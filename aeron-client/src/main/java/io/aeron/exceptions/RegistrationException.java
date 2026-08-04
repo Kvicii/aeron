@@ -21,6 +21,15 @@ import io.aeron.*;
  * Caused when an error occurs during addition, modification, or release of client resources such as
  * {@link Publication}s, {@link Subscription}s, or {@link Counter}s.
  */
+/**
+ * Exception raised when a driver command fails during resource registration.
+ * <p>
+ * 建流(addPublication / addSubscription / addCounter)失败时抛出, 携带 driver 回的
+ * {@code ErrorCode} 与原始消息 —— 于是失败原因(通道非法、资源打满、参数与既有流冲突)能在调用处直接看到.
+ * <p>
+ * 这是<b>控制面异步、调用面同步</b>的衔接: 命令投递出去后由 ClientConductor 收响应,
+ * 若是错误响应则在原调用线程重新抛出本异常, 使用方感觉像一次普通的同步调用.
+ */
 public class RegistrationException extends AeronException
 {
     private static final long serialVersionUID = 9076689715024983035L;

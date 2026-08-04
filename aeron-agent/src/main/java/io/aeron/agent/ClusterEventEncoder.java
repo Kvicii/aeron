@@ -35,6 +35,12 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
 /**
  * Cluster event encoder.
  */
+/**
+ * Encoder for cluster events into the log ring buffer.
+ * <p>
+ * 集群事件的编码侧. 选举状态转移这类事件字段很多(新旧状态、任期、各种 position、原因文本),
+ * 全部编码进定长布局 + 尾部变长 reason(超长截断, 见 {@code MAX_REASON_LENGTH}).
+ */
 public final class ClusterEventEncoder
 {
     static final int MAX_REASON_LENGTH = 300;

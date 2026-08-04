@@ -38,6 +38,12 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  *  +---------------------------------------------------------------+
  * </pre>
  */
+/**
+ * Base for commands that remove a resource by its registration id.
+ * <p>
+ * 移除类命令的基类: 只需 registrationId —— 建资源时 driver 回过这个 id, 移除时用它精确定位,
+ * 无需再传 channel/streamId(那些可能已被解析改写, 对不上).
+ */
 public abstract class RemoveMessageFlyweight extends CorrelatedMessageFlyweight
 {
     static final int REGISTRATION_ID_FIELD_OFFSET = CORRELATION_ID_FIELD_OFFSET + SIZE_OF_LONG;

@@ -27,6 +27,12 @@ import java.net.InetSocketAddress;
  * Supplier of congestion control algorithms which is aware of channel URI params otherwise defaults to
  * {@link StaticWindowCongestionControl}.
  */
+/**
+ * Default supplier of congestion control strategies.
+ * <p>
+ * 默认给静态窗口(零开销); URI 写 {@code cc=cubic} 才换成 CUBIC.
+ * 局域网上链路本就不拥塞, 动态调窗只会白白增加计算与抖动.
+ */
 public class DefaultCongestionControlSupplier implements CongestionControlSupplier
 {
     /**

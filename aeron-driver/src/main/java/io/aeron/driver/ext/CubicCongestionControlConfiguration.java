@@ -22,6 +22,12 @@ import java.util.concurrent.TimeUnit;
 /**
  * Configuration options to be applied when {@link CubicCongestionControl} is loaded.
  */
+/**
+ * Configuration options for {@link CubicCongestionControl}.
+ * <p>
+ * CUBIC 的可调参数: 是否启用 TCP 兼容模式(与 TCP 流共存时更公平)、是否测量 RTT、初始拥塞窗口等.
+ * 默认值取自 CUBIC 论文(C=0.4, B=0.2), 一般无需改动.
+ */
 public final class CubicCongestionControlConfiguration
 {
     private CubicCongestionControlConfiguration()

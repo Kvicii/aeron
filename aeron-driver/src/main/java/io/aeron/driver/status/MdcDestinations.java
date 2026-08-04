@@ -24,6 +24,12 @@ import org.agrona.concurrent.status.CountersManager;
 /**
  * The number of destinations represented as a counter value.
  */
+/**
+ * The number of destinations currently active on an MDC publication.
+ * <p>
+ * MDC 当前有几个目的地. ReplayMerge 与集群追赶期间会短暂看到 2(replay 与 live 并存),
+ * 合并完成后回到 1 —— 这个数字停在 2 不动, 说明合并卡住了.
+ */
 public final class MdcDestinations
 {
     /**

@@ -19,6 +19,12 @@ import io.aeron.archive.codecs.RecordingDescriptorDecoder;
 import io.aeron.archive.codecs.RecordingDescriptorHeaderDecoder;
 import org.agrona.concurrent.UnsafeBuffer;
 
+/**
+ * Session to list recordings matching a channel fragment and stream id.
+ * <p>
+ * 按 (channel 片段, streamId) 过滤后列出. 用<b>片段包含匹配</b>而非全等 ——
+ * 因为录制时记的是解析后的 channel(端口 0 会被改写), 与用户当初写的 URI 未必逐字相同.
+ */
 class ListRecordingsForUriSession extends AbstractListRecordingsSession
 {
     private final int streamId;

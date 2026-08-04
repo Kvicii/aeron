@@ -23,6 +23,11 @@ import java.util.Random;
 /**
  * Uniform random loss generator which can be used for testing loss scenarios.
  */
+/**
+ * Loss generator that drops frames with a given probability.
+ * <p>
+ * 按概率随机丢包, 模拟真实劣化链路. 与固定丢包互补: 随机能压出偶发组合, 固定便于复现.
+ */
 public class RandomLossGenerator implements LossGenerator
 {
     private final double lossRate;

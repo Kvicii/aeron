@@ -25,6 +25,11 @@ import static org.agrona.IoUtil.mapNewFile;
 /**
  * Utility functions for dealing with the Loss Report.
  */
+/**
+ * Utility for mapping the loss report file.
+ * <p>
+ * 按约定的文件名在 aeron 目录里创建/映射丢包报告. 位置固定, 于是外部工具无需配置就能找到它.
+ */
 public final class LossReportUtil
 {
     /**

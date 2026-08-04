@@ -63,6 +63,9 @@ import java.net.UnknownHostException;
  *  +---------------------------------------------------------------+
  * </pre>
  * @since 1.47.0
+ * <p>
+ * driver→客户端: 转发<b>接收方回报的错误</b>(如对端拒绝了这条流). 发送方因此能及时知道对面出了问题,
+ * 而不是只能等超时 —— 见 {@link io.aeron.status.PublicationErrorFrame}.
  */
 public class PublicationErrorFrameFlyweight
 {

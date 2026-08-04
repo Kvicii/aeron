@@ -34,6 +34,12 @@ import static org.agrona.concurrent.status.CountersReader.metaDataOffset;
  *
  * @since 1.49.0
  */
+/**
+ * Counter type for tracking an active archive control session.
+ * <p>
+ * 每个控制会话一个计数器, 于是外部能看到<b>当前有哪些客户端连着 archive</b>、各自的会话 id 与来源.
+ * 排查"是谁在疯狂列目录"或确认某客户端是否已断开时用它.
+ */
 public final class ControlSessionCounter
 {
     /**

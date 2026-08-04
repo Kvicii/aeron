@@ -20,6 +20,12 @@ import java.util.concurrent.TimeUnit;
 /**
  * Supplies instances of the {@link PriorityHeapTimerService}.
  */
+/**
+ * Supplier of {@link PriorityHeapTimerService}.
+ * <p>
+ * 选<b>优先队列</b>实现的定时器: O(log n) 增删, 但<b>到期顺序严格按时间</b>且重启后可复现 ——
+ * 集群要求确定性, 所以这是默认选择.
+ */
 public class PriorityHeapTimerServiceSupplier implements TimerServiceSupplier
 {
     /**

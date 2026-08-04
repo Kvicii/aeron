@@ -24,6 +24,11 @@ import io.aeron.driver.media.UdpChannel;
  * @deprecated Use {@link TaggedMulticastFlowControlSupplier} instead.
  */
 @Deprecated
+/**
+ * Deprecated supplier superseded by {@link TaggedMulticastFlowControlSupplier}.
+ * <p>
+ * 与 {@link PreferredMulticastFlowControl} 同为兼容遗留配置而保留.
+ */
 public class PreferredMulticastFlowControlSupplier implements FlowControlSupplier
 {
     /**

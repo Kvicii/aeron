@@ -26,6 +26,12 @@ import static io.aeron.Aeron.NULL_VALUE;
  * Count the number of NAK messages sent by the Receiver. This is a per-stream event count for
  * that which is aggregated in {@link SystemCounterDescriptor#NAK_MESSAGES_SENT}.
  */
+/**
+ * The number of NAKs sent by a receiver on a stream.
+ * <p>
+ * 接收方主动发出的 NAK 数(每发现一个洞发一次, 受退避与 linger 抑制).
+ * 这是<b>本机视角</b>的丢包指标, 比 rcv-hwm 与 rcv-pos 的差值更直观.
+ */
 public final class ReceiverNaksSent
 {
     /**

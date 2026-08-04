@@ -30,6 +30,12 @@ import static org.agrona.BitUtil.*;
 /**
  * Encoding of event types to a {@link UnsafeBuffer} for logging.
  */
+/**
+ * Encoder for driver events into the log ring buffer.
+ * <p>
+ * driver 各类事件的编码逻辑, 由 {@code DriverEventLogger} 在<b>热路径上</b>调用 ——
+ * 因此只做定长字段的直接写入与必要截断, 不做任何格式化(那是读取侧 dissector 的事).
+ */
 final class DriverEventEncoder
 {
     private DriverEventEncoder()

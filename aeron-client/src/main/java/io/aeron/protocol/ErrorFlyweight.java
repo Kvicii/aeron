@@ -55,6 +55,15 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  *
  * @since 1.47.0
  */
+/**
+ * Flyweight for the error frame of the transport protocol.
+ * <p>
+ * <b>线协议的错误帧</b>(与 DATA/SETUP/SM/NAK/RTT 并列): 接收方用它把"我拒绝这条流"之类的问题
+ * <b>沿网络回报给发送方</b>, 带 sessionId/streamId/错误码与文本.
+ * <p>
+ * 意义在于打破"发出去就没下文"的沉默 —— 没有它, 发送方只能靠超时猜测对端状态.
+ * driver 收到后转成 {@code PublicationErrorFrame} 事件送达客户端.
+ */
 public class ErrorFlyweight extends HeaderFlyweight
 {
     /**

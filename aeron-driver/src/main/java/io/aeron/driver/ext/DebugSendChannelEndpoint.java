@@ -31,6 +31,12 @@ import java.nio.ByteBuffer;
 /**
  * Debug implementation which can introduce loss.
  */
+/**
+ * Send channel endpoint that can drop outgoing frames to simulate loss.
+ * <p>
+ * 在发送路径上按 {@code LossGenerator} 丢帧, 同时可丢收到的控制回包(SM/NAK).
+ * 于是能测出"数据丢了"与"反馈丢了"两类完全不同的故障 —— 后者会让发送方误以为对端没在消费.
+ */
 public class DebugSendChannelEndpoint extends SendChannelEndpoint
 {
     private final LossGenerator dataLossGenerator;

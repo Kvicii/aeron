@@ -23,6 +23,12 @@ import org.agrona.concurrent.status.CountersManager;
 /**
  * The sending end of a local socket address, i.e. control endpoint of a publication.
  */
+/**
+ * Local socket address for a send channel endpoint.
+ * <p>
+ * 发送端点<b>实际绑定</b>到的地址. 端口写 0 时由 OS 或 WildcardPortManager 运行时决定,
+ * 只能从这里回读 —— 集群 catchupEndpoint、ReplayMerge 的 replay 通道都要拿到实际端口再告诉对端.
+ */
 public final class SendLocalSocketAddress
 {
     /**

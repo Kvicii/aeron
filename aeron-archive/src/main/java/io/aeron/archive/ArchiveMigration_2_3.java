@@ -36,6 +36,11 @@ import static java.nio.channels.FileChannel.MapMode.READ_WRITE;
 import static java.nio.file.StandardOpenOption.*;
 import static org.agrona.BitUtil.*;
 
+/**
+ * Migration step from archive version 2 to 3.
+ * <p>
+ * 链上最后一环(当前版本). 新增版本时在其后再加一步即可, 已有各步不必改动.
+ */
 class ArchiveMigration_2_3 implements ArchiveMigrationStep
 {
     private static final int MINIMUM_VERSION = SemanticVersion.compose(3, 0, 0);

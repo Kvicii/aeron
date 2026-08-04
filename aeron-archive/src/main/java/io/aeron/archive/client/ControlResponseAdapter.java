@@ -24,6 +24,12 @@ import org.agrona.DirectBuffer;
 /**
  * Encapsulate the polling, decoding, and dispatching of archive control protocol response messages.
  */
+/**
+ * Adapter for dispatching control responses and recording descriptors to a listener.
+ * <p>
+ * 把控制响应流上的消息解码后<b>分发给监听器</b>(与自己轮询的 {@code ControlResponsePoller} 相对):
+ * 适合已有事件循环、希望以回调风格接入的场景.
+ */
 public final class ControlResponseAdapter
 {
     private final MessageHeaderDecoder messageHeaderDecoder = new MessageHeaderDecoder();

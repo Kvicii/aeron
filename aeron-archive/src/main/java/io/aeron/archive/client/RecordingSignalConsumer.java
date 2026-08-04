@@ -21,6 +21,12 @@ import io.aeron.archive.codecs.RecordingSignal;
  * Consumer of signals representing operations applied to a recording.
  */
 @FunctionalInterface
+/**
+ * Consumer of recording signals pushed by the archive.
+ * <p>
+ * 接收录制信号(START/STOP/EXTEND/REPLICATE/SYNC/DELETE)的回调.
+ * 信号是 archive <b>主动推送</b>的状态变化, 不对应任何请求 —— 复制与录制这类长流程靠它跟踪进展.
+ */
 public interface RecordingSignalConsumer
 {
     /**

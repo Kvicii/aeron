@@ -30,6 +30,11 @@ import java.net.InetSocketAddress;
  * <a target="_blank" href="https://research.csc.ncsu.edu/netsrv/?q=content/bic-and-cubic">
  *     https://research.csc.ncsu.edu/netsrv/?q=content/bic-and-cubic</a>
  */
+/**
+ * Supplier that always provides {@link CubicCongestionControl}.
+ * <p>
+ * 强制所有 image 走 CUBIC, 用于跨广域网部署时在 driver 级别统一开启, 而不逐条流写 {@code cc=cubic}.
+ */
 public class CubicCongestionControlSupplier implements CongestionControlSupplier
 {
     /**

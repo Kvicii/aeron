@@ -34,6 +34,8 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  *  |                           Counter ID                          |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * driver→客户端: 计数器已分配(或已不可用), 回带 counterId. 客户端据此定位它在 counters 区的地址.
  */
 public class CounterUpdateFlyweight
 {

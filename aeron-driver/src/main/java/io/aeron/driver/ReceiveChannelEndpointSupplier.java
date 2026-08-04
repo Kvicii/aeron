@@ -24,6 +24,11 @@ import org.agrona.concurrent.status.AtomicCounter;
  * receiver.
  */
 @FunctionalInterface
+/**
+ * Supplier of {@link io.aeron.driver.media.ReceiveChannelEndpoint} instances.
+ * <p>
+ * 与 {@link SendChannelEndpointSupplier} 对称的接收侧扩展点.
+ */
 public interface ReceiveChannelEndpointSupplier
 {
     /**

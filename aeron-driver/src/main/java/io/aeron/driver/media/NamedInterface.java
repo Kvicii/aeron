@@ -26,6 +26,15 @@ import java.net.SocketException;
 
 import static io.aeron.driver.media.NetworkUtil.getProtocolFamily;
 
+/**
+ * An interface specified by name, e.g. {@code eth0}.
+ *
+ * @param name of the network interface.
+ * @param port to bind to, or 0 for a wildcard port.
+ *             <p>
+ *             URI 里按<b>网卡名</b>指定(如 {@code interface=eth0}). 与按网段指定
+ *             ({@link InterfaceSearchAddress})互为两种写法, 名字更直观但依赖具体机器的命名.
+ */
 record NamedInterface(String name, int port) implements UnresolvedInterface
 {
     static final char OPENING_CHAR = '{';

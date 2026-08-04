@@ -18,6 +18,12 @@ package io.aeron.driver;
 /**
  * Delay generator that simply returns a constant value for the delay and the retry delay.
  */
+/**
+ * Feedback delay generator that always returns a fixed delay.
+ * <p>
+ * 固定延迟, 单播场景用. 延迟常配成 0 —— 单播只有一个接收者, 不存在反馈风暴,
+ * 立即发 NAK 能让丢包恢复最快.
+ */
 public final class StaticDelayGenerator implements FeedbackDelayGenerator
 {
     /**

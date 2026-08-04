@@ -18,6 +18,13 @@ package io.aeron.archive;
 /**
  * Threading mode to be employed by the {@link org.agrona.concurrent.Agent}s in the {@link Archive}.
  */
+/**
+ * Threading mode for the archive conductor and its sessions.
+ * <p>
+ * 与 driver 的 {@code ThreadingMode} 同理: {@code DEDICATED} 给录制与回放各一条专属线程
+ * (吞吐高、互不干扰, 但跨线程交接会话); {@code SHARED} 全塞进 conductor 一条线程(省资源, 会互相排队);
+ * {@code INVOKER} 不起线程, 交调用方驱动 —— 常与内嵌 driver 组合成单线程进程.
+ */
 public enum ArchiveThreadingMode
 {
     /**

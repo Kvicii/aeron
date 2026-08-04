@@ -34,6 +34,8 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  *  |                           Counter ID                          |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * driver→客户端: 静态计数器的分配结果, 回带 counterId(可能是新建的, 也可能是复用已存在的那个).
  */
 public class StaticCounterFlyweight
 {

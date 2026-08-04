@@ -18,6 +18,12 @@ package io.aeron.driver.buffer;
 /**
  * Factory interface for creating the log buffers under publications and images.
  */
+/**
+ * Factory for creating {@link RawLog}s for publications and images.
+ * <p>
+ * 建 log 文件的抽象. 生产实现是 {@link FileStoreLogFactory}(落到磁盘目录并检查空间);
+ * 抽成接口便于测试时换成内存实现, 免去真实文件 IO.
+ */
 public interface LogFactory extends AutoCloseable
 {
     /**

@@ -22,6 +22,15 @@ import org.agrona.nio.TransportPoller;
  * Encapsulates the polling of a number of {@link UdpChannelTransport}s using whatever means provides the
  * lowest latency.
  */
+/**
+ * Base for polling UDP transports for received frames.
+ * <p>
+ * 收包轮询的抽象基类, 两个实现: {@code DataTransportPoller}(Receiver 线程收数据与 SETUP)
+ * 与 {@code ControlTransportPoller}(Sender 线程收 SM/NAK/RTT 等控制回包).
+ * <p>
+ * 复用 Agrona 的 {@code TransportPoller}: socket 少时<b>直接逐个轮询</b>(避开 Selector 的系统调用开销),
+ * 多到超过阈值才退回 Selector —— 这是低延迟场景常见的取舍.
+ */
 public abstract class UdpTransportPoller extends TransportPoller
 {
     /**

@@ -20,6 +20,12 @@ import io.aeron.ErrorCode;
 /**
  * Indicates an invalid use of the control protocol when sending commands from the client to driver.
  */
+/**
+ * Exception raised when a control protocol message is malformed.
+ * <p>
+ * 控制协议消息畸形时抛出(长度不足、字段越界). 各 flyweight 的 {@code validateLength} 在解码前先校验,
+ * <b>宁可抛异常也不越界读</b> —— 环形缓冲里的字节来自别的进程, 不可无条件信任.
+ */
 public class ControlProtocolException extends AeronException
 {
     private static final long serialVersionUID = -6491010363479568113L;

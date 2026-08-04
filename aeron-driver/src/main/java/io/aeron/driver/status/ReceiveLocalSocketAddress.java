@@ -23,6 +23,11 @@ import org.agrona.concurrent.status.CountersManager;
 /**
  * The receiving end of a local socket address, i.e. the destination or endpoint for a subscription.
  */
+/**
+ * Local socket address for a receive channel endpoint.
+ * <p>
+ * 接收端点实际绑定到的地址(与 {@link SendLocalSocketAddress} 对称), 同样用于端口 0 时回读真实端口.
+ */
 public final class ReceiveLocalSocketAddress
 {
     /**

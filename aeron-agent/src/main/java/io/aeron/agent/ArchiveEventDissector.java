@@ -25,6 +25,12 @@ import static org.agrona.BitUtil.SIZE_OF_BYTE;
 import static org.agrona.BitUtil.SIZE_OF_INT;
 import static org.agrona.BitUtil.SIZE_OF_LONG;
 
+/**
+ * Dissector for archive events read from the log ring buffer.
+ * <p>
+ * archive 的读取侧: 对每种控制请求用对应的 SBE decoder 解开并拼成可读文本.
+ * 类很大只因请求种类多, 逐种一段 —— 重活放这里正是为了让写入侧保持极简.
+ */
 final class ArchiveEventDissector
 {
     static final String CONTEXT = "ARCHIVE";

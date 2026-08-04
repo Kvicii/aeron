@@ -18,6 +18,13 @@ package io.aeron.exceptions;
 /**
  * Generic timeout has occurred while waiting on some action or event.
  */
+/**
+ * Exception raised when an operation times out.
+ * <p>
+ * Aeron 里几乎所有等待都有超时上限(等 driver 回执、等连接建立、等资源就绪) ——
+ * <b>宁可失败也不无限等待</b>, 否则一个卡住的 driver 会把调用方也拖死.
+ * {@code DriverTimeoutException} 是其中最严重的一种: 说明 driver 整个失联, 通常意味着进程已死.
+ */
 public class TimeoutException extends AeronException
 {
     private static final long serialVersionUID = 339608646881678251L;

@@ -17,6 +17,12 @@ package io.aeron.archive.client;
 
 import io.aeron.archive.codecs.ControlResponseCode;
 
+/**
+ * Listener for asynchronous archive client operations.
+ * <p>
+ * {@code AsyncAeronArchive} 的结果回调: 因为它<b>不阻塞等待</b>, 结果只能异步送回.
+ * 兼作录制描述符消费者, 于是列目录也走同一套回调.
+ */
 interface AsyncAeronArchiveListener extends RecordingDescriptorConsumer
 {
     void onConnected();

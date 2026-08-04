@@ -29,6 +29,12 @@ import static io.aeron.Aeron.NULL_VALUE;
  * <b>Note:</b> This is a not a real-time value like the other and is updated each conductor duty cycle
  * for monitoring purposes.
  */
+/**
+ * The position a publication has reached appending to the log.
+ * <p>
+ * <b>背压链第 1 环</b>: 发布者已写到哪. 由 conductor 每秒采样一次(非精确实时), 用于观测而非控制.
+ * 它贴近 pub-lmt 就说明发布者正被消费者拖住.
+ */
 public final class PublisherPos
 {
     /**

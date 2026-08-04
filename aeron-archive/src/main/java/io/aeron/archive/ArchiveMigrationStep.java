@@ -18,6 +18,12 @@ package io.aeron.archive;
 import java.io.File;
 import java.io.PrintStream;
 
+/**
+ * A single step that migrates an archive from one version to the next.
+ * <p>
+ * 每步只负责<b>相邻两个版本</b>之间的转换, 由 {@code ArchiveMigrationPlanner} 串成链
+ * (0→1→2→3). 小步走的好处: 每步易验证, 且跨多版本升级自动成立, 无需为每种起点写一份迁移.
+ */
 interface ArchiveMigrationStep
 {
     int minimumVersion();

@@ -19,6 +19,12 @@ package io.aeron.driver;
  * Handler for dealing with detected loss on a message stream.
  */
 @FunctionalInterface
+/**
+ * Handler called when loss is detected on a stream.
+ * <p>
+ * {@code LossDetector} 发现空洞后回调它. 实现方是 {@code PublicationImage}:
+ * 可靠流把丢包区间记下(由 Receiver 线程稍后发 NAK), 非可靠流直接填 padding 跳过.
+ */
 public interface LossHandler
 {
     /**

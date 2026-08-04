@@ -27,6 +27,12 @@ import static io.aeron.status.HeartbeatTimestamp.HEARTBEAT_TYPE_ID;
  *
  * @see HeartbeatTimestamp
  */
+/**
+ * The timestamp of the last heartbeat from a client.
+ * <p>
+ * driver 侧读的客户端心跳时间戳: 超过 liveness 超时未更新即判定该客户端已死, 回收其全部资源.
+ * 排查"资源莫名被回收"时看它 —— 停更的时刻通常对应一次长 GC 停顿或进程挂起.
+ */
 public final class ClientHeartbeatTimestamp
 {
     /**

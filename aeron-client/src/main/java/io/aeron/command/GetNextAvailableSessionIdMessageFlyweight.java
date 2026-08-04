@@ -37,6 +37,9 @@ import static org.agrona.BitUtil.SIZE_OF_INT;
  *  |                         Stream Id                             |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * 客户端→driver: 要一个该 (channel, streamId) 上<b>当前没被占用</b>的 sessionId.
+ * 需要显式指定 sessionId 又要避免撞号时用它(如集群为每条流分配确定的 session).
  */
 public final class GetNextAvailableSessionIdMessageFlyweight extends CorrelatedMessageFlyweight
 {

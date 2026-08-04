@@ -16,5 +16,9 @@
 /**
  * Package for extending the behaviour of the driver with features such as debug endpoints and congestion control
  * implementations.
+ * <p>
+ * 两类扩展: <b>CUBIC 拥塞控制</b>(跨广域网时替换默认的静态窗口)与<b>丢包注入端点</b>
+ * (在收发路径上按策略丢帧, 用来验证 NAK 重传、gap 填洞等只有丢包才会走到的分支).
+ * 后者仅测试用, 生产不加载.
  */
 package io.aeron.driver.ext;

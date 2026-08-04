@@ -26,6 +26,11 @@ import static io.aeron.Aeron.NULL_VALUE;
 /**
  * The position the Sender has reached for sending data to the media on a session-channel-stream tuple.
  */
+/**
+ * The position a network publication has sent to the media.
+ * <p>
+ * <b>背压链第 3 环</b>: Sender 已经发到网络上的位置. 与 pub-pos 的差值 = 还留在 log buffer 里没发出去的量.
+ */
 public final class SenderPos
 {
     /**

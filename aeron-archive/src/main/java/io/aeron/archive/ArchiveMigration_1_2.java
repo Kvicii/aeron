@@ -36,6 +36,11 @@ import java.util.Arrays;
 import static io.aeron.archive.MigrationUtils.fullVersionString;
 import static io.aeron.archive.codecs.RecordingState.INVALID;
 
+/**
+ * Migration step from archive version 1 to 2.
+ * <p>
+ * 与 {@link ArchiveMigration_0_1} 同为链上的一环, 只处理本版差异.
+ */
 class ArchiveMigration_1_2 implements ArchiveMigrationStep
 {
     private static final int MINIMUM_VERSION = SemanticVersion.compose(2, 0, 0);

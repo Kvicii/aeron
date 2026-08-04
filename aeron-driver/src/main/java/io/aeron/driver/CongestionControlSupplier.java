@@ -25,6 +25,12 @@ import java.net.InetSocketAddress;
  * Supplier of {@link CongestionControl} algorithm implementations to be used by receivers.
  */
 @FunctionalInterface
+/**
+ * Supplier of a {@link CongestionControl} strategy for an image.
+ * <p>
+ * 接收侧每建一个 image 调一次, 据 URI 的 {@code cc=} 参数挑拥塞控制策略.
+ * 默认 {@code StaticWindowCongestionControl}(固定窗口、零开销), 跨广域网才换 cubic.
+ */
 public interface CongestionControlSupplier
 {
     /**

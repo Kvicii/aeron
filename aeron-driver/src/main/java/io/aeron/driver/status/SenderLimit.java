@@ -26,6 +26,12 @@ import static io.aeron.Aeron.NULL_VALUE;
 /**
  * The position the Sender can immediately send up-to on a session-channel-stream tuple.
  */
+/**
+ * The limit as a position in bytes up to which a publication can send to the media.
+ * <p>
+ * <b>背压链第 4 环</b>: Sender 的发送上限, 由流控策略据接收方 SM 里的消费位置与窗口算出.
+ * snd-pos 长期贴着 snd-lmt, 说明瓶颈在<b>对端消费或网络</b>, 而非本机.
+ */
 public final class SenderLimit
 {
     /**

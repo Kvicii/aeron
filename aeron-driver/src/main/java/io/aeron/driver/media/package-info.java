@@ -15,5 +15,13 @@
  */
 /**
  * Media, such as UDP, specific implementations used by the driver.
+ * <p>
+ * 与操作系统打交道的一层: channel URI → 具体 socket 地址({@code UdpChannel})、
+ * 端点管理({@code Send/ReceiveChannelEndpoint})、收包轮询({@code *TransportPoller})、
+ * 网卡选择与端口分配.
+ * <p>
+ * 一个关键设计是<b>端点按 canonicalForm 复用</b>: 多条 publication/subscription 若解析出相同的
+ * 规范形式就共享同一个 socket, 靠 (sessionId, streamId) 在端点内部再分发 ——
+ * 于是几千条流也不会耗尽文件描述符.
  */
 package io.aeron.driver.media;

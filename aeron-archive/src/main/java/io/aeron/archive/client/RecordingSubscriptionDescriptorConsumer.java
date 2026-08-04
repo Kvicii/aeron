@@ -19,6 +19,12 @@ package io.aeron.archive.client;
  * Consumer for descriptors of active archive recording {@link io.aeron.Subscription}s.
  */
 @FunctionalInterface
+/**
+ * Consumer of recording subscription descriptors returned from a list operation.
+ * <p>
+ * 列"正在录制的订阅"时逐条回调(与列历史录制的 {@link RecordingDescriptorConsumer} 相对).
+ * 同样遵循"回调期间有效"的约定.
+ */
 public interface RecordingSubscriptionDescriptorConsumer
 {
     /**

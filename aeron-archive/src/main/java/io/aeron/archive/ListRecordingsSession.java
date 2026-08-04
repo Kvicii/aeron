@@ -17,6 +17,11 @@ package io.aeron.archive;
 
 import org.agrona.concurrent.UnsafeBuffer;
 
+/**
+ * Session to list a range of recordings from the catalog.
+ * <p>
+ * 从指定 recordingId 起列出若干条, 每轮发几条(见基类的分期执行).
+ */
 class ListRecordingsSession extends AbstractListRecordingsSession
 {
     ListRecordingsSession(

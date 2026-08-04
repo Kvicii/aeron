@@ -23,6 +23,11 @@ import org.agrona.concurrent.status.AtomicCounter;
 
 import java.net.InetSocketAddress;
 
+/**
+ * Proxy for offering resource release commands to the {@link NativeResourceAgent}.
+ * <p>
+ * conductor 把"释放这块映射"的请求投给资源回收线程. 同样地, 队列满即视为背压.
+ */
 final class NativeResourceAgentProxy extends CommandProxy
 {
     private NativeResourceAgent nativeResourceAgent;

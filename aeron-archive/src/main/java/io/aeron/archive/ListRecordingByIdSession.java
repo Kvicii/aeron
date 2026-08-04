@@ -17,6 +17,11 @@ package io.aeron.archive;
 
 import org.agrona.concurrent.UnsafeBuffer;
 
+/**
+ * Session to list a single recording descriptor by id.
+ * <p>
+ * 只查一条. 仍做成会话是为了与其他列举命令共用同一套响应与背压处理.
+ */
 class ListRecordingByIdSession implements Session
 {
     private final long correlationId;

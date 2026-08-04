@@ -25,6 +25,11 @@ import java.net.InetSocketAddress;
  * A loss generator implementation that will lose a fixed block of data from a specific term-id/term-offset pair. It
  * will only lose the selected block of data once for a given stream-id/session-id pair.
  */
+/**
+ * Loss generator that drops a fixed range of a term.
+ * <p>
+ * 固定丢一段指定区间, 完全可复现. 用来构造"某个位置一定缺一块"的场景验证重传逻辑.
+ */
 public class FixedLossGenerator implements LossGenerator
 {
     private final int termId;

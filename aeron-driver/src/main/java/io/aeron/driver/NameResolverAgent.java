@@ -22,6 +22,12 @@ import org.agrona.concurrent.status.CountersReader;
 /**
  * Interface to allow managing a {@link NameResolver} using an {@link Agent}.
  */
+/**
+ * A {@link NameResolver} that is also an {@link Agent} needing periodic duty cycles.
+ * <p>
+ * 需要<b>后台持续工作</b>的解析器(如 gossip 式的 {@code DriverNameResolver} 要周期性通告与收条目)
+ * 实现本接口, 由 conductor 在自己的 duty cycle 里驱动. 纯查询式的 DNS 解析器则不需要.
+ */
 public interface NameResolverAgent extends NameResolver, Agent
 {
     /**

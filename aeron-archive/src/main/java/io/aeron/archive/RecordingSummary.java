@@ -18,6 +18,14 @@ package io.aeron.archive;
 /**
  * Summary of the fixed length fields from a {@link io.aeron.archive.client.RecordingDescriptorConsumer}.
  */
+/**
+ * Summary of the fields of a recording needed for replay.
+ * <p>
+ * 从 catalog 描述符里摘出<b>回放必需的那几项</b>(起止位置、initialTermId、termBufferLength、
+ * segmentFileLength、sessionId/streamId), 用一个可复用对象承载.
+ * <p>
+ * 有了这些坐标, 回放才能把 position 换算成"第几个 segment 文件、文件内什么偏移".
+ */
 public class RecordingSummary
 {
     /**

@@ -18,6 +18,14 @@ package io.aeron.driver;
 /**
  * Feedback delay generator.
  */
+/**
+ * Generator of delays used for NAK feedback and retransmission timing.
+ * <p>
+ * 决定"发 NAK / 重传前先等多久". 单播用 {@link StaticDelayGenerator}(常量, 通常为 0 即立即),
+ * 组播用 {@code OptimalMulticastDelayGenerator}(随机退避, 抑制多接收者同时反馈造成的风暴).
+ * <p>
+ * 抽成接口是因为这个"等多久"直接决定了丢包恢复的延迟与网络上的冗余量, 不同部署需要不同取舍.
+ */
 public interface FeedbackDelayGenerator
 {
     /**

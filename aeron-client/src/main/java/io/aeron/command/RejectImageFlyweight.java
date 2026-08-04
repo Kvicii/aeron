@@ -47,6 +47,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  *  ...                                                             |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * 客户端→driver: <b>主动拒绝</b>某个 image(带位置与原因文本), driver 再把错误帧发回发送方.
+ * 用于应用层判定"这条流我不该收"(如版本不兼容、鉴权不通过)时, 让对端立刻知情而非继续空发.
  */
 public class RejectImageFlyweight extends CorrelatedMessageFlyweight
 {

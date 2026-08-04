@@ -15,5 +15,10 @@
  */
 /**
  * Counters for tracking progress of recordings in a local Archive.
+ * <p>
+ * 录制进度发布在共享内存, 于是别的进程能零成本读到"这条录制落盘到哪了" ——
+ * live replay 拿它当上界、集群判断快照是否录完、ReplayMerge 算追赶目标, 全靠它.
+ * <p>
+ * <b>计数器存在本身即代表"正在录制"</b>: 录制停止时被回收, 因此判活要同时比对 recordingId 与计数器是否还在.
  */
 package io.aeron.archive.status;

@@ -21,6 +21,16 @@ package io.aeron.security;
  * @see AuthorisationServiceSupplier
  */
 @FunctionalInterface
+/**
+ * Interface for an authorisation service to check if an action is permitted for a principal.
+ * <p>
+ * <b>授权 SPI</b>(与认证 {@link Authenticator} 分工不同): 认证解决"你是谁"并得出 principal,
+ * 授权解决"这个 principal 能不能做这件事". Archive / Cluster 处理每条控制请求前都问一次,
+ * 入参是 (协议 schemaId, 动作 templateId, 类型, principal).
+ * <p>
+ * 于是可以做到"某身份只能查询不能截断录制"这类细粒度管控.
+ * 默认放行一切, 生产环境按需替换为接入既有权限系统的实现.
+ */
 public interface AuthorisationService
 {
     /**

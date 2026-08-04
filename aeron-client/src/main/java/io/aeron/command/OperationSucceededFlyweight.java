@@ -31,6 +31,8 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * |                                                               |
  * +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * driver→客户端: 通用成功回执, 只带 correlationId —— 用于移除类等无需返回值的命令.
  */
 public class OperationSucceededFlyweight
 {

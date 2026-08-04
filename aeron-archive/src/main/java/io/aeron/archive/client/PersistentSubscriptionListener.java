@@ -19,6 +19,12 @@ package io.aeron.archive.client;
 /**
  * Interface for delivering notifications about changes in state of a {@link PersistentSubscription}.
  */
+/**
+ * Listener for state changes of a {@link PersistentSubscription}.
+ * <p>
+ * 回调"当前在读 live 还是在读 replay". 因为切换对使用方是透明的,
+ * 需要感知时(如监控落后程度)才用它 —— 一直停在 replay 说明始终追不上实时流.
+ */
 public interface PersistentSubscriptionListener
 {
     /**

@@ -27,6 +27,14 @@ import static io.aeron.agent.ArchiveEventDissector.*;
 /**
  * Events that can be enabled for logging in the archive module.
  */
+/**
+ * Event codes for archive events that can be logged.
+ * <p>
+ * archive 可记录的事件: 每种控制请求(startRecording/replay/truncate/replicate…)、
+ * 录制与回放会话的状态变化、复制信号等.
+ * <p>
+ * 排查"录制为什么没起来""回放停在哪"时开它 —— 这些动作在 archive 内部原本不打日志.
+ */
 public enum ArchiveEventCode implements EventCode
 {
     /**

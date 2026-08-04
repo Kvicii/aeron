@@ -15,5 +15,8 @@
  */
 /**
  * {@link io.aeron.driver.MediaDriver} specific exceptions which are all unchecked.
+ * <p>
+ * 多数会被 driver 转成错误响应回给客户端(而非让 driver 自己崩), 于是应用在建流处就能看到具体原因.
+ * {@code ActiveDriverException} 是例外: 它发生在启动阶段, 直接阻止 driver 起来.
  */
 package io.aeron.driver.exceptions;

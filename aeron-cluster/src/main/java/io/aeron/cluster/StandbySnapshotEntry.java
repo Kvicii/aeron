@@ -15,6 +15,13 @@
  */
 package io.aeron.cluster;
 
+/**
+ * An entry describing a snapshot available on a standby node.
+ * <p>
+ * 记录某个 standby 节点上有哪份快照(serviceId、位置、任期、所在 endpoint).
+ * {@code StandbySnapshotReplicator} 据这些条目挑选要拉的快照 —— 按位置降序优先从进度最新的节点拉,
+ * 并剔除本地已有的.
+ */
 class StandbySnapshotEntry
 {
     private final long recordingId;

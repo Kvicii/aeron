@@ -34,6 +34,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  *  |                  Channel Status Indicator ID                  |
  *  +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * driver→客户端: subscription 已登记完成. 注意此时<b>未必有数据可读</b> ——
+ * 要等发布者出现并建流, 才会另发 {@code ImageBuffersReadyFlyweight}.
  */
 public class SubscriptionReadyFlyweight
 {

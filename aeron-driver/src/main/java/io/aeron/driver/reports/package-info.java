@@ -15,5 +15,8 @@
  */
 /**
  * Reports of driver activity such the {@link io.aeron.driver.reports.LossReport} which tracks loss per stream.
+ * <p>
+ * 写在<b>内存映射文件</b>里而非进程内: 于是外部工具能另起进程读, 且 driver 崩溃后记录仍在 ——
+ * 这与 counters 是同一个思路(状态放共享内存, 观测方零成本读取).
  */
 package io.aeron.driver.reports;

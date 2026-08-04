@@ -17,6 +17,12 @@ package io.aeron.driver;
 
 import org.agrona.collections.Long2LongHashMap;
 
+/**
+ * Tracks liveness of receivers by their receiver id for a publication.
+ * <p>
+ * 按 receiverId 记录各接收者最近一次发 SM 的时间. 用途是判断某个接收者是否还在 ——
+ * 组播木桶流控据此把久无音讯的接收者<b>移出跟踪</b>, 否则一个挂掉的接收者会永久把发送速度卡在 0.
+ */
 class ReceiverLivenessTracker
 {
     private static final int MISSING_VALUE = -1;

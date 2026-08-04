@@ -19,6 +19,12 @@ import io.aeron.archive.codecs.RecordingDescriptorDecoder;
 import io.aeron.archive.codecs.RecordingDescriptorHeaderDecoder;
 import org.agrona.concurrent.UnsafeBuffer;
 
+/**
+ * Session to update the channel URI of an active recording subscription.
+ * <p>
+ * 在<b>不中断录制</b>的前提下改订阅的 channel(如切换网卡或端点). 做成会话是因为要等旧订阅收尾、
+ * 新订阅建立并接上, 中间可能跨多个 duty cycle.
+ */
 class UpdateChannelSession implements Session
 {
     private final long correlationId;

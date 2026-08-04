@@ -20,6 +20,12 @@ import org.agrona.concurrent.status.AtomicCounter;
 /**
  * Tracks an aeron client interest in a counter.
  */
+/**
+ * Tracks a client's registration of a counter for liveness management.
+ * <p>
+ * 客户端所创建计数器的引用记录. 客户端超时被判死时, 它名下的计数器随之释放 ——
+ * 于是"进程崩了但计数器还占着位置"的泄漏不会发生.
+ */
 final class CounterLink implements DriverManagedResource
 {
     private final long registrationId;

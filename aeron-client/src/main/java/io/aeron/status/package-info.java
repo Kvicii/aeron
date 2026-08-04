@@ -15,5 +15,9 @@
  */
 /**
  * Counters for tracking status relevant to client activity.
+ * <p>
+ * Aeron 把运行时状态<b>发布成共享内存计数器</b>而非提供查询接口: 任何进程 mmap 进 CnC 文件即可读到
+ * 一致的实时值, 无需与被观测方通信. 本包是客户端侧的计数器视图与几个具体类型
+ * (liveness 心跳、端点状态、绑定地址).
  */
 package io.aeron.status;

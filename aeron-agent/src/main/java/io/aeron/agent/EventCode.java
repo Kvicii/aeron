@@ -18,6 +18,14 @@ package io.aeron.agent;
 /**
  * Identifies an event that can be enabled for logging.
  */
+/**
+ * Common interface for the event codes of each component.
+ * <p>
+ * 三个组件各有一套事件码枚举({@link DriverEventCode}/{@link ArchiveEventCode}/{@link ClusterEventCode}),
+ * 本接口是它们的公共契约: 提供 id、所属组件类型与解码函数.
+ * <p>
+ * 事件码写进环形缓冲的 msgTypeId 低 16 位, 组件类型占高 16 位 —— 读取侧靠这个二级路由找对应的 dissector.
+ */
 public interface EventCode
 {
     /**

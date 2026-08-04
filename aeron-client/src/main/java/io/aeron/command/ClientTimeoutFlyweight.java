@@ -31,6 +31,9 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * |                                                               |
  * +---------------------------------------------------------------+
  * </pre>
+ * <p>
+ * driver→客户端: <b>你已被判定超时</b>(心跳时间戳久未更新). 客户端收到后即知自己名下资源已被回收,
+ * 应走关闭流程而非继续使用 —— 常见诱因是长时间 GC 停顿或进程被挂起.
  */
 public class ClientTimeoutFlyweight
 {

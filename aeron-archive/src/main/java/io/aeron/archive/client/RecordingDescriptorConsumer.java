@@ -22,6 +22,12 @@ import io.aeron.Subscription;
  * Consumer of events describing Aeron stream recordings.
  */
 @FunctionalInterface
+/**
+ * Consumer of recording descriptors returned from a list operation.
+ * <p>
+ * 列目录时逐条回调. 注意参数里的 buffer 与字符串<b>只在回调期间有效</b>(复用的解码缓冲),
+ * 需要保留就得自己拷贝 —— 这是 flyweight 风格 API 的通用约定.
+ */
 public interface RecordingDescriptorConsumer
 {
     /**

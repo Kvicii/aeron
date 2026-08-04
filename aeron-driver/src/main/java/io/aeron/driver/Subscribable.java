@@ -20,6 +20,14 @@ import org.agrona.concurrent.status.ReadablePosition;
 /**
  * Stream source that can be observed by subscribers which identify themselves the position they have read up to.
  */
+/**
+ * A source of data that subscriber positions can be attached to.
+ * <p>
+ * 可被订阅的东西(NetworkPublication 的 spy 视角、IpcPublication、PublicationImage)的公共抽象:
+ * 支持挂上/摘掉订阅者位置计数器.
+ * <p>
+ * 有了它, "谁最慢"的流控计算与 untethered 状态机就能对三种数据源用同一套代码.
+ */
 public interface Subscribable
 {
     /**

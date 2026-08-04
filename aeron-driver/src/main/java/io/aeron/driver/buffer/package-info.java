@@ -15,5 +15,11 @@
  */
 /**
  * Encapsulates the creation and management of buffers used to contain the log buffers.
+ * <p>
+ * 负责建 log 文件并 mmap. 文件建好后, 文件名经控制面回给客户端, 客户端映射<b>同一份物理页</b> ——
+ * 这是"数据不经过 driver"的物理基础.
+ * <p>
+ * 两个取舍点: 稀疏文件(建流快 vs 运行时无缺页抖动), 以及建流前的磁盘余量检查
+ * (log buffer 按 term 长度预留, 空间耗尽会让 driver 陷入无法恢复的状态).
  */
 package io.aeron.driver.buffer;

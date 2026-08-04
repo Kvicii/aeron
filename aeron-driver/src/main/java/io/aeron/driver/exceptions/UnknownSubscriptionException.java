@@ -21,6 +21,11 @@ import io.aeron.exceptions.ControlProtocolException;
 /**
  * Indicates the subscription is unknown to the driver when a request to remove it has been received.
  */
+/**
+ * Exception raised when a command references an unknown subscription registration.
+ * <p>
+ * 按 registrationId 找不到订阅. 常见于重复移除, 或客户端已被判超时、资源早被回收后又发来命令.
+ */
 public class UnknownSubscriptionException extends ControlProtocolException
 {
     private static final long serialVersionUID = 8934006869519172332L;

@@ -28,6 +28,12 @@ import static org.agrona.BitUtil.SIZE_OF_INT;
 /**
  * Reader that provides the function to read entries from a {@link LossReport}.
  */
+/**
+ * Reader for entries in a {@link LossReport}.
+ * <p>
+ * 从内存映射的丢包报告文件里逐条读出记录. 因为文件独立于 driver 进程存在,
+ * <b>driver 崩溃后仍能读</b> —— {@code LossStat} 工具即基于此.
+ */
 public final class LossReportReader
 {
     /**

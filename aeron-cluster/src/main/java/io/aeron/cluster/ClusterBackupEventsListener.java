@@ -20,6 +20,12 @@ import java.util.List;
 /**
  * Listener which can be registered via {@link ClusterBackup.Context} for tracking backup progress.
  */
+/**
+ * Listener for events from a {@link ClusterBackup} agent.
+ * <p>
+ * 观察热备的进展: 收到 BackupResponse、快照开始拉取、live 日志接上、状态转移等.
+ * 备份是长时间静默运行的后台过程, 靠它才能知道"到底跟上没有、卡在哪一态".
+ */
 public interface ClusterBackupEventsListener
 {
     /**
