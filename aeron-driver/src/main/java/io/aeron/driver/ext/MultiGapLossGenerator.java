@@ -26,6 +26,12 @@ import java.net.InetSocketAddress;
  * A loss generator implementation that will introduce multiple data gaps from a specific term-id/term-offset pair. It
  * will only gaps once for a given stream-id/session-id pair.
  */
+/**
+ * Loss generator that drops frames at deterministic positions to create gaps.
+ * <p>
+ * 在<b>指定的 term 位置</b>按固定间隔制造若干个洞, 完全可复现 —— 与随机丢包不同,
+ * 它能让"某个特定 gap 组合触发的 bug"每次都稳定重现, 是调试丢包相关问题的首选.
+ */
 public class MultiGapLossGenerator implements LossGenerator
 {
     private final int termId;

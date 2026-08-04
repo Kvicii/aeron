@@ -25,6 +25,16 @@ import org.agrona.ErrorHandler;
 /**
  * Encapsulate the polling, decoding, dispatching of recording descriptors from an archive.
  */
+/**
+ * Encapsulate the polling and decoding of recording descriptors from the archive.
+ * <p>
+ * 列目录用的收取端: 一次 listRecordings 请求会有<b>多条描述符响应</b>陆续回来, 最后跟一条
+ * RECORDING_UNKNOWN 或达到请求条数为止. 本类按 correlationId 归拢并逐条回调,
+ * 用 {@code remainingRecordCount} 判断何时收完.
+ * <p>
+ * 描述符里含 recordingId、起止位置、term 长度、原始 channel 与 streamId ——
+ * ClusterTool 与 ArchiveTool 的 describe 系列命令都建立在它之上.
+ */
 public final class RecordingDescriptorPoller
 {
     private final MessageHeaderDecoder messageHeaderDecoder = new MessageHeaderDecoder();

@@ -34,6 +34,12 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
 /**
  * Thread local variables that will only be accessed in the context of the Receiver agent thread from within a
  * {@link ReceiveChannelEndpoint} subclass.
+ * <p>
+ * 预分配好的 SM/NAK/RTT 发送缓冲与对应 flyweight, <b>整个 Receiver 线程共用一份</b>.
+ * 这些控制报文每秒可能发成千上万次, 若每次现分配就是持续的 GC 压力;
+ * 而它们只在 Receiver 单线程内使用, 复用不存在并发问题 —— 这正是"单写入者原则"带来的红利.
+ * <p>
+ * 名为 ThreadLocals 但并非 {@code java.lang.ThreadLocal}: 直接作为字段持有, 省掉查表开销.
  */
 public final class ReceiveChannelEndpointThreadLocals
 {

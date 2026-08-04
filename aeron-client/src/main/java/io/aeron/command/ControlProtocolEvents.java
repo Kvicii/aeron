@@ -20,6 +20,16 @@ import org.agrona.SemanticVersion;
 /**
  * List of events used in the control protocol between client and the media driver.
  */
+/**
+ * Message type identifiers for the control protocol between clients and the media driver.
+ * <p>
+ * 客户端与 driver 之间<b>控制协议的消息号清单</b>: 0x01 起是客户端发往 driver 的命令
+ * (ADD_PUBLICATION / ADD_SUBSCRIPTION / REMOVE_* / ADD_DESTINATION …),
+ * 0x0F 起是 driver 回给客户端的事件(ERROR / PUBLICATION_READY / AVAILABLE_IMAGE …).
+ * <p>
+ * 两侧的编解码({@code DriverProxy} 与 {@code ClientCommandAdapter}、
+ * {@code ClientProxy} 与 {@code DriverEventsAdapter})都以这里的常量为准, 号段分离让方向一目了然.
+ */
 public final class ControlProtocolEvents
 {
     private ControlProtocolEvents()

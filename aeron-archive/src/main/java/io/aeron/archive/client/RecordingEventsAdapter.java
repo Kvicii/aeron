@@ -27,6 +27,13 @@ import org.agrona.DirectBuffer;
 /**
  * Encapsulate the polling, decoding, and dispatching of recording events.
  */
+/**
+ * Adapter for dispatching recording progress events from the archive's events stream.
+ * <p>
+ * 订阅 archive 的<b>录制事件广播流</b>(与控制流分开), 收 STARTED/PROGRESS/STOPPED 三类事件.
+ * 这是发布订阅而非请求响应: 任何旁观者都能订阅录制进展, 无需先与 archive 建控制会话 ——
+ * 监控与下游触发器常用这条路.
+ */
 public final class RecordingEventsAdapter implements FragmentHandler
 {
     private final MessageHeaderDecoder messageHeaderDecoder = new MessageHeaderDecoder();

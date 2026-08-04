@@ -30,6 +30,16 @@ import java.util.Arrays;
 import static io.aeron.driver.media.ReceiveChannelEndpoint.DESTINATION_ADDRESS_TIMEOUT;
 import static io.aeron.driver.media.UdpChannelTransport.onSendError;
 
+/**
+ * Manages multiple receive destinations for a subscription.
+ * <p>
+ * <b>MDC 的接收侧</b>: 一个订阅可以挂多条来路(destination), 数据从任意一条到达都写进同一个 Image.
+ * {@code ReplayMerge} 与集群 follower 追赶正是靠它 —— 同时挂 replay 与 live 两条来路,
+ * 位置重叠部分幂等覆盖, 于是切换时不丢帧.
+ * <p>
+ * 每条 destination 有独立的 socket 与控制地址, 但共享同一份 term buffer;
+ * 发 SM/NAK 时按数据实际来自哪条来路(transportIndex)选择回哪一条.
+ */
 final class MultiRcvDestination
 {
     private static final ReceiveDestinationTransport[] EMPTY_TRANSPORTS = new ReceiveDestinationTransport[0];

@@ -22,6 +22,13 @@ import java.net.InetSocketAddress;
 /**
  * Encapsulates the data received when a publication receives an error frame.
  */
+/**
+ * Error frame received by a publication indicating a problem reported by a receiver.
+ * <p>
+ * <b>接收方主动回报的错误</b>: 例如它拒绝了这条流(image rejected)、资源不足等.
+ * 意义在于让<b>发送方及时知道</b>对面出了问题 —— 否则发送方只会看到数据发出去后石沉大海,
+ * 只能等超时, 无从判断原因. 错误经 driver 转成事件送达客户端的 errorHandler.
+ */
 public class PublicationErrorFrame implements Cloneable
 {
     private long registrationId;

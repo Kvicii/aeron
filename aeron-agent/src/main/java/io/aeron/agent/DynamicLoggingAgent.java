@@ -30,6 +30,15 @@ import static java.lang.System.out;
 /**
  * Attach/detach logging agent dynamically to a running process.
  */
+/**
+ * Entry point for attaching or detaching the logging agent to a running JVM.
+ * <p>
+ * <b>运行时挂载/卸载</b>事件日志: 用 attach API 接到<b>已经在跑</b>的进程上(agentmain 路径),
+ * 靠 {@code RedefinitionStrategy.RETRANSFORMATION} 把 advice 织进已加载的类, 排查完再卸载还原.
+ * <p>
+ * 意义在于: 生产进程平时零开销运行, 出问题时无需重启即可开启帧级/事件级日志 ——
+ * 而重启往往会让现场消失.
+ */
 public final class DynamicLoggingAgent
 {
     private DynamicLoggingAgent()

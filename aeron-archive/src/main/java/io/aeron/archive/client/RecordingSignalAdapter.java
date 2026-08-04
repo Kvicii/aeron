@@ -33,6 +33,13 @@ import static io.aeron.logbuffer.ControlledFragmentHandler.Action.*;
  *
  * @see RecordingSignal
  */
+/**
+ * Adapter for dispatching recording signals and control responses to listeners.
+ * <p>
+ * 把 archive 推来的<b>录制信号</b>(START/STOP/EXTEND/REPLICATE/SYNC/DELETE)分发给监听器.
+ * 与请求-响应不同, 信号是<b>状态变化通知</b>, 长流程靠它跟踪进展 ——
+ * 集群的 {@code RecordingReplication} 就是据 SYNC/STOP 判断复制是否追平、能否收尾.
+ */
 public final class RecordingSignalAdapter
 {
     private final MessageHeaderDecoder messageHeaderDecoder = new MessageHeaderDecoder();

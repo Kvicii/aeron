@@ -29,6 +29,13 @@ import static org.agrona.SystemUtil.loadPropertiesFiles;
  * Cluster Backup media driver which is an aggregate of a {@link MediaDriver}, {@link Archive},
  * and a {@link ClusterBackup}.
  */
+/**
+ * Media driver, archive, and cluster backup running in a single process.
+ * <p>
+ * 热备节点的一体化启动器: driver + archive + {@code ClusterBackup}.
+ * 与 {@link ClusteredMediaDriver} 的区别是把共识模块换成了备份组件 ——
+ * 备份不参与共识, 只需要一个 archive 来存拉回来的快照与日志.
+ */
 public class ClusterBackupMediaDriver implements AutoCloseable
 {
     private final MediaDriver driver;

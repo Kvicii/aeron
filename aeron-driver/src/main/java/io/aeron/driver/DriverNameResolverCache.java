@@ -22,6 +22,15 @@ import org.agrona.concurrent.status.AtomicCounter;
 import java.util.ArrayList;
 import java.util.Arrays;
 
+/**
+ * Cache of name to address entries learnt via the driver name resolution protocol.
+ * <p>
+ * {@code DriverNameResolver} 学到的条目存在这里, 每条<b>带时效</b>: 邻居持续通告则续期,
+ * 长时间不再被通告就过期删除 —— 于是节点下线或换地址能自动收敛, 无需人工摘除.
+ * <p>
+ * 用扁平数组而非 HashMap 存储并按 (name, type) 排序后二分, 避免哈希表的指针跳转与装箱;
+ * 解析发生在 conductor 的常规 duty cycle 里, 保持无分配很重要.
+ */
 final class DriverNameResolverCache
 {
     private final ArrayList<CacheEntry> entries = new ArrayList<>();

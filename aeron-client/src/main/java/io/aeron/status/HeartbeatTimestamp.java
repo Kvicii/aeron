@@ -30,6 +30,13 @@ import static org.agrona.concurrent.status.CountersReader.*;
 /**
  * Allocate a counter for tracking the last heartbeat of an entity with a given registration id.
  */
+/**
+ * Counter type for tracking client liveness via a heartbeat timestamp.
+ * <p>
+ * 客户端把当前时间周期性写进这个计数器, driver 只需读它就知道客户端<b>是否还活着</b> ——
+ * 不需要心跳报文、不需要连接状态机, 一个共享内存的 long 就完成了跨进程 liveness 检测.
+ * 超时未更新即判死并回收其全部资源(见 {@code AeronClient}).
+ */
 public final class HeartbeatTimestamp
 {
     private HeartbeatTimestamp()

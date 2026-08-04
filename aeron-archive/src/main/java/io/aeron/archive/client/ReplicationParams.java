@@ -25,6 +25,18 @@ import java.util.Objects;
  * replication including tagging, stop position, extending destination recordings, live merging, and setting the
  * maximum length of the file I/O operations.
  */
+/**
+ * Optional parameters for a replication request.
+ * <p>
+ * 跨 archive 复制的可选项. 几个关键取舍:
+ * <ul>
+ *     <li>{@code dstRecordingId} —— 给了就是<b>续传</b>(在既有录制上追加), 否则新建;</li>
+ *     <li>{@code stopPosition} —— 复制到某位置为止, 不给则一直跟到源结束;</li>
+ *     <li>{@code liveDestination} —— 给了就启用<b>live merge</b>: 追近后接上实时流, 无缝切换
+ *     (集群 follower 追赶与热备用的正是这条);</li>
+ *     <li>{@code channelTagId}/{@code subscriptionTagId} —— 让复制流复用已有订阅资源.</li>
+ * </ul>
+ */
 public class ReplicationParams
 {
     private long stopPosition;

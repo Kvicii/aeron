@@ -22,6 +22,14 @@ import org.agrona.concurrent.status.AtomicCounter;
  * Snapshot duration tracker that tracks maximum snapshot duration and also keeps count of how many times a predefined
  * duration threshold is breached.
  */
+/**
+ * Tracks the duration of taking snapshots and publishes the maximum via a counter.
+ * <p>
+ * 打快照期间集群<b>无法处理新请求</b>(状态必须冻结在某个日志位置), 因此快照耗时直接等于一次服务停顿.
+ * 本类把耗时与超阈值次数发布成计数器, 让"业务偶发卡顿"能被归因到快照而不是误查网络或 GC.
+ * <p>
+ * 耗时随状态体积增长, 是集群容量规划的关键指标之一.
+ */
 public class SnapshotDurationTracker
 {
     private final AtomicCounter maxSnapshotDuration;

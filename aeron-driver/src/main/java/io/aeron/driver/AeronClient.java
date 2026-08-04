@@ -21,6 +21,13 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Aeron client library tracker.
+ * <p>
+ * driver 侧代表<b>一个已连接的客户端进程</b>. 客户端不需要显式"注销" —— 它周期性在 CnC 文件里
+ * 更新一个心跳时间戳, driver 发现超过 liveness 超时没更新, 就判定该客户端<b>已死</b>
+ * (进程被 kill、崩溃、GC 长时间停顿), 随即回收它名下所有 publication 与 subscription.
+ * <p>
+ * 这套"超时即回收"是 Aeron 能在客户端异常退出后自愈的原因: 没有任何优雅关闭的假设,
+ * 代价是 GC 停顿超过超时的客户端会被误判踢掉 —— 这也是低延迟场景必须控制停顿的现实理由.
  */
 final class AeronClient implements DriverManagedResource
 {

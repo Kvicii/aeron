@@ -24,6 +24,12 @@ import static io.aeron.agent.DriverEventCode.*;
 import static io.aeron.agent.DriverEventLogger.LOGGER;
 import static io.aeron.command.ControlProtocolEvents.*;
 
+/**
+ * ByteBuddy advice for logging client/driver control protocol commands.
+ * <p>
+ * 织在控制协议的收发点上, 记录客户端与 driver 之间往返的命令与事件.
+ * 建流失败、资源被意外回收这类问题往往出在控制面 —— 数据面日志看不到, 得靠它.
+ */
 class CmdInterceptor
 {
     static final EnumSet<DriverEventCode> EVENTS = EnumSet.of(

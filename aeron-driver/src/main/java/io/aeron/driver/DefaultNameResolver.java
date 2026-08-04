@@ -21,6 +21,13 @@ import java.net.UnknownHostException;
 /**
  * Use the default host name resolver via {@link InetAddress}.
  */
+/**
+ * Default {@link NameResolver} which uses the system DNS resolution.
+ * <p>
+ * 直接走 JVM/系统的 DNS 解析. 注意 {@code InetAddress.getByName} 是<b>阻塞调用</b> ——
+ * DNS 慢或超时会卡住调用它的线程, 所以解析发生在 conductor 而非收发线程,
+ * 且有 {@link TimeTrackingNameResolver} 把耗时记成计数器供排查.
+ */
 public class DefaultNameResolver implements NameResolverAgent
 {
     /**

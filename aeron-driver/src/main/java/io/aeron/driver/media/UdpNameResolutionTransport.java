@@ -30,6 +30,13 @@ import java.nio.ByteBuffer;
 /**
  * {@link UdpChannelTransport} specialised for name resolution between {@link MediaDriver}s.
  */
+/**
+ * Transport for the driver name resolution protocol.
+ * <p>
+ * 名字解析协议<b>自己的 UDP 通道</b>, 与数据流完全分开: driver 之间在这条通道上互相通告
+ * "我叫什么、我在哪". 复用 {@link UdpChannelTransport} 的 socket 管理, 但走独立端口与帧格式,
+ * 于是解析流量不会与业务数据互相干扰, 也便于单独做防火墙规则.
+ */
 public final class UdpNameResolutionTransport extends UdpChannelTransport
 {
     /**

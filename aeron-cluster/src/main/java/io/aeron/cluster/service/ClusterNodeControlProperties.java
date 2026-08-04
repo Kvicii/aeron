@@ -21,6 +21,13 @@ package io.aeron.cluster.service;
  * @see io.aeron.cluster.ClusterTool
  * @see ClusterMarkFile
  */
+/**
+ * Properties read from the cluster mark file to locate and control a node.
+ * <p>
+ * 从集群 mark 文件里读出的<b>接入参数</b>(服务数、control 流 id、aeron 目录、archive 通道).
+ * 运维工具据此"找到"一个本机节点并与之通信 —— 只要给出集群目录即可,
+ * 无需事先知道端口与通道配置, 这也是 ClusterTool 各命令的入口依据.
+ */
 public final class ClusterNodeControlProperties
 {
     /**

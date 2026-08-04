@@ -20,6 +20,16 @@ import java.net.InetAddress;
 /**
  * Interface to allow resolving a name to an {@link InetAddress}.
  */
+/**
+ * Interface for resolving names to addresses.
+ * <p>
+ * 把 channel URI 里的名字换成实际地址的<b>可替换策略</b>. 默认实现 {@link DefaultNameResolver} 就是走系统 DNS;
+ * {@code DriverNameResolver} 则是 driver 之间 gossip 式互相通告的去中心方案;
+ * 使用方也可以自己实现, 接到 Consul/K8s Service 之类的服务发现上.
+ * <p>
+ * 之所以做成 SPI: 容器与云环境里节点地址会漂移, 把地址写死在配置里不可行,
+ * 而不同基础设施的发现机制差异很大, 无法用一种内置方案覆盖.
+ */
 public interface NameResolver
 {
     /**

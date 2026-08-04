@@ -25,6 +25,16 @@ import org.agrona.SystemUtil;
 
 import static io.aeron.CommonContext.*;
 
+/**
+ * Parameters for a subscription parsed from a channel URI.
+ * <p>
+ * 与 {@code PublicationParams} 对称的订阅侧: 从 channel URI 解析出 reliable、tether、rejoin、
+ * group、sparse、初始位置(session-id/term-id/term-offset)与各 untethered 超时等,
+ * 未写的回落到 {@link Configuration} 全局默认.
+ * <p>
+ * 其中 {@code reliable} 决定丢包时发 NAK 重传还是直接填洞跳过, {@code tether} 决定是否参与流控
+ * (见 {@code UntetheredSubscription}) —— 这两个是订阅行为差异最大的开关.
+ */
 final class SubscriptionParams
 {
     int initialTermId = 0;

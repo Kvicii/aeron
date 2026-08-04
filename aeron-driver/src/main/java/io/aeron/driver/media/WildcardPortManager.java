@@ -24,6 +24,12 @@ import java.net.InetSocketAddress;
  * Class for managing wildcard ports for UDP channel transports within a specific range.
  * <p>
  * Does not track per interface, but as a range over all interfaces.
+ * <p>
+ * URI 里端口写 {@code 0} 表示"随便给一个", 交给 OS 分配即可; 但在有防火墙规则的环境里,
+ * 运维需要端口落在<b>可预期的区间</b>内. 本类就是为此: 在配置的范围内自己挑一个空闲端口,
+ * 而不是让 OS 从临时端口段随机取.
+ * <p>
+ * 按范围而非按网卡跟踪 —— 同一个端口号在不同网卡上不会重复分配, 简化了管理也避免了跨网卡的意外冲突.
  */
 public class WildcardPortManager implements PortManager
 {

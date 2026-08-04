@@ -88,6 +88,12 @@ abstract class ReceiveDestinationTransportRhsPadding extends ReceiveDestinationT
 
 /**
  * Destination endpoint representation for reception into an image from a UDP transport.
+ * <p>
+ * {@link MultiRcvDestination} 里的<b>单条来路</b>: 一个 socket 加它的控制地址.
+ * 控制地址可能<b>随第一个到达的包才确定</b>(动态 MDC: 发送端地址事先未知),
+ * 因此 currentControlAddress 是可变的, 收到包后回填, 之后的 SM/NAK 才知道往哪发.
+ * <p>
+ * 继承 padding 类让热字段独占缓存行 —— 它在 Receiver 线程的每包路径上被访问.
  */
 public final class ReceiveDestinationTransport extends ReceiveDestinationTransportRhsPadding
 {

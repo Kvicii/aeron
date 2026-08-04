@@ -23,6 +23,12 @@ import net.bytebuddy.asm.Advice;
 
 import static io.aeron.agent.DriverEventLogger.LOGGER;
 
+/**
+ * ByteBuddy advice for logging resource cleanup in the driver.
+ * <p>
+ * 记录资源回收时刻(publication/image/subscription 被移除). 资源"莫名消失"是常见困惑 ——
+ * 多为客户端超时被判死或 linger 到期; 这条日志能直接指出是谁、何时、因何被清理.
+ */
 class CleanupInterceptor
 {
     static class CleanupImage

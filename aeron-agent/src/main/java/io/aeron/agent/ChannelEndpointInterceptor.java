@@ -28,6 +28,15 @@ import java.nio.ByteBuffer;
 import static io.aeron.agent.DriverEventCode.*;
 import static io.aeron.agent.DriverEventLogger.LOGGER;
 
+/**
+ * ByteBuddy advice woven into channel endpoints to log frames on the wire.
+ * <p>
+ * 织在 Send/ReceiveChannelEndpoint 上, 记录<b>每一个真正进出 socket 的帧</b>
+ * (DATA/SETUP/SM/NAK/RTT). 这是最贴近网线的一层观测 ——
+ * 排查"到底发出去没有""对方回 SM 了吗"这类问题时, 它给出的是事实而非推断.
+ * <p>
+ * 帧级日志量极大, 通常只在定位问题时临时开启.
+ */
 class ChannelEndpointInterceptor
 {
     static class SenderProxy

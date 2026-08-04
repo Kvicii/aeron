@@ -26,6 +26,16 @@ import java.lang.invoke.VarHandle;
 /**
  * Counter stored in a file managed by the media driver which can be observed with AeronStat.
  */
+/**
+ * Counter owned by a client which is registered with the media driver.
+ * <p>
+ * 客户端自己创建的计数器(与 driver 内置的系统计数器相对): 值写在 CnC 文件的 counters 区,
+ * 因此<b>其他进程能立刻看到</b>. 集群的 commitPosition、Archive 的 RecordingPos 都是这么发布的,
+ * 使用方也可以用它发布自己的业务指标, 让监控无需接入应用即可读取.
+ * <p>
+ * 生命周期与客户端绑定: 客户端超时或关闭时由 driver 回收, 计数器 id 可能被重新分配 ——
+ * 读取方因此必须用 registrationId 确认身份(见 {@link io.aeron.status.ReadableCounter}).
+ */
 public final class Counter extends AtomicCounter
 {
     private static final VarHandle IS_CLOSED_VH;

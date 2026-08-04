@@ -30,6 +30,15 @@ import org.agrona.concurrent.UnsafeBuffer;
 import static io.aeron.archive.codecs.RecordingDescriptorEncoder.recordingIdEncodingOffset;
 import static org.agrona.BitUtil.SIZE_OF_LONG;
 
+/**
+ * Encodes and sends control protocol responses back to clients.
+ * <p>
+ * archive 侧的响应发送端(客户端侧是 {@code ControlResponsePoller}): 把结果码、correlationId 与
+ * relevantId(新建的 recordingId、replaySessionId 等)编码后发回该会话的控制响应流.
+ * <p>
+ * 发送可能背压 —— 因此 {@code ControlSession} 把响应包成闭包排队, 每轮至多发一条并在失败时保留重试,
+ * 而不是在这里阻塞等待.
+ */
 class ControlResponseProxy
 {
     private static final int SEND_ATTEMPTS = 3;

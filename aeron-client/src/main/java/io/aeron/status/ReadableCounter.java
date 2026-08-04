@@ -28,6 +28,16 @@ import static org.agrona.BitUtil.SIZE_OF_LONG;
  * <b>Note:</b>The user should call {@link #isClosed()} and ensure the result is false to avoid a race on reading a
  * closed {@link io.aeron.Counter}.
  */
+/**
+ * Read only view of a counter in the counters file.
+ * <p>
+ * 只读视图: 直接拿到计数器值在共享内存里的地址, 之后每次读就是一条 volatile load,
+ * <b>不需要按 id 查表</b>. 跨进程观测(commitPosition、RecordingPos、各类位置)全靠它,
+ * 这也是 Aeron 能把"状态发布"做到几乎零成本的原因.
+ * <p>
+ * 要点: 计数器可能被 driver 回收再分配给别人, 所以持有者需用 registrationId 校验它<b>还是不是原来那个</b>
+ * (见各处 {@code isClosed}/registrationId 比对), 否则会读到无关数据.
+ */
 public final class ReadableCounter implements AutoCloseable
 {
     private final CountersReader countersReader;

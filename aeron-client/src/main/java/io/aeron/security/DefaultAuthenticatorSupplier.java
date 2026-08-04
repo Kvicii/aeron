@@ -20,6 +20,15 @@ import org.agrona.collections.ArrayUtil;
 /**
  * Default Authenticator which authenticates all connection requests immediately.
  */
+/**
+ * Default {@link AuthenticatorSupplier} which provides a permissive authenticator.
+ * <p>
+ * 默认<b>放行一切</b>: 任何连接请求都直接认证通过, principal 为空. Aeron 本身不假设部署环境有身份体系,
+ * 安全边界默认交给网络层(VPC、防火墙、mTLS).
+ * <p>
+ * 需要真实认证时通过 Context 换成自己的实现(参考 {@code SimpleAuthenticator}) ——
+ * 生产环境若把 Archive/Cluster 的控制通道暴露到不受信网络, 必须替换它.
+ */
 public class DefaultAuthenticatorSupplier implements AuthenticatorSupplier
 {
     /**

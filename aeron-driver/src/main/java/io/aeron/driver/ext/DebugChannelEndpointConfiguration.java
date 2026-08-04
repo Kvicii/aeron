@@ -25,6 +25,12 @@ import static java.lang.System.getProperty;
  * Configuration options to be applied when {@link DebugSendChannelEndpoint} and {@link DebugReceiveChannelEndpoint}
  * are load.
  */
+/**
+ * Configuration for debug channel endpoints that can simulate loss.
+ * <p>
+ * 把 {@code SendChannelEndpoint}/{@code ReceiveChannelEndpoint} 换成带丢包注入的 Debug 子类.
+ * 通过配置替换端点工厂即可生效, <b>无需改动收发主逻辑</b> —— 这也是端点被设计成可替换的原因之一.
+ */
 public final class DebugChannelEndpointConfiguration
 {
     private DebugChannelEndpointConfiguration()

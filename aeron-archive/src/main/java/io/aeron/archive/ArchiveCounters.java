@@ -30,6 +30,15 @@ import static org.agrona.concurrent.status.CountersReader.*;
 /**
  * For allocating and finding Archive associated counters identified by the {@link Aeron#clientId()}.
  */
+/**
+ * Counters published by the archive for monitoring.
+ * <p>
+ * archive 的运行时指标: 在录会话数、在放会话数、控制会话数、错误数、最大写入耗时等,
+ * 全部发布在共享内存 —— 无需接入 archive 进程即可观测其负载与健康度.
+ * <p>
+ * 排障时常看的是"回放会话数是否逼近 maxConcurrentReplays"(资源打满会直接拒绝新请求)
+ * 与写入耗时(磁盘变慢会反压到录制).
+ */
 public final class ArchiveCounters
 {
     static final String ARCHIVE_ID_LABEL_SUFFIX = " - archiveId=";

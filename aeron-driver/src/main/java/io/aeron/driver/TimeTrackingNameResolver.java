@@ -23,6 +23,13 @@ import java.net.InetAddress;
 
 import static java.util.Objects.requireNonNull;
 
+/**
+ * Decorator for a {@link NameResolver} that tracks resolution duration.
+ * <p>
+ * 装饰器: 包住真正的解析器, 把每次解析耗时记进计数器与 duty cycle 跟踪.
+ * 名字解析是少数会<b>阻塞 conductor 线程</b>的操作(DNS 查询), 一旦变慢会连带拖住整个 driver 的
+ * 资源管理; 单独度量它, 排障时才能把"driver 卡顿"归因到 DNS 而不是误查别处.
+ */
 final class TimeTrackingNameResolver implements NameResolverAgent
 {
     private final NameResolverAgent delegateResolver;

@@ -30,6 +30,13 @@ abstract class DutyCycleTrackerFields extends DutyCycleTrackerLhsPadding
 
 /**
  * Tracker to handle tracking the duration of a duty cycle.
+ * <p>
+ * 量一个 Agent <b>两次 doWork 之间隔了多久</b>. 正常情况下这个间隔是微秒级;
+ * 一旦出现 GC 停顿、系统调用阻塞、线程被抢占, 间隔就会飙升 —— 而这正是延迟毛刺的直接来源.
+ * <p>
+ * 子类 {@code DutyCycleStallTracker} 在超过阈值时记录最大值并计数, 发布成计数器,
+ * 于是可以在外部直接看到"driver 卡了多久、卡了几次", 无需接入 profiler.
+ * 有 padding 隔离热字段, 因为它每轮 duty cycle 都被更新.
  */
 public class DutyCycleTracker extends DutyCycleTrackerFields
 {

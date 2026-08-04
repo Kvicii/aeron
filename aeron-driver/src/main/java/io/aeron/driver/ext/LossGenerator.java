@@ -23,6 +23,16 @@ import java.net.InetSocketAddress;
  * Interface for loss generators.
  */
 @FunctionalInterface
+/**
+ * Interface for deciding whether a frame should be dropped to simulate loss.
+ * <p>
+ * <b>故意丢包的注入点</b>: 配合 {@code DebugSendChannelEndpoint}/{@code DebugReceiveChannelEndpoint} 使用,
+ * 在收发路径上按策略丢掉部分帧, 用来验证 NAK 重传、gap 填洞、流控退避这些<b>只有丢包时才会走到的分支</b>.
+ * <p>
+ * 实现有随机丢({@code RandomLossGenerator})、固定丢({@code FixedLossGenerator})、
+ * 指定位置丢({@code MultiGapLossGenerator}) —— 最后一种可复现特定 gap 场景, 适合调试具体 bug.
+ * 仅测试用, 生产路径不加载 ext 包.
+ */
 public interface LossGenerator
 {
     /**

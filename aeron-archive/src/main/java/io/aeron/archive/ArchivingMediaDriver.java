@@ -27,6 +27,15 @@ import static org.agrona.SystemUtil.loadPropertiesFiles;
 /**
  * Archiving media driver which is an aggregate of a {@link MediaDriver} and an {@link Archive}.
  */
+/**
+ * Media driver and archive running in a single process.
+ * <p>
+ * 把 {@code MediaDriver} 与 {@code Archive} 装进<b>同一个进程</b>一起启动.
+ * 好处是部署简单、archive 与 driver 走 IPC 共享内存而非网络; 代价是二者共享 JVM 与 GC ——
+ * archive 的磁盘 IO 抖动可能波及 driver.
+ * <p>
+ * 集群里对应的是 {@code ClusteredMediaDriver} / {@code ClusteredArchive}, 同样的组合思路.
+ */
 public class ArchivingMediaDriver implements AutoCloseable
 {
     private final MediaDriver driver;

@@ -23,6 +23,15 @@ import io.aeron.Aeron;
  * <p>
  * Not threadsafe.
  */
+/**
+ * Optional parameters for a replay request.
+ * <p>
+ * 回放的可选项: 起止位置与长度、上界计数器({@code boundingLimitCounterId}, 用于受 commitPosition 约束的
+ * 有界回放)、{@code fileIoMaxLength}(单次读盘上限, 控制回放对 IO 的冲击)、
+ * 以及 subscriptionRegistrationId(把 replay 直接投到既有订阅上, ReplayMerge 用).
+ * <p>
+ * 集群热备与快照读取都靠有界回放 —— 没有它, 备份可能读到尚未提交的日志.
+ */
 public class ReplayParams
 {
     private int boundingLimitCounterId;

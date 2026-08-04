@@ -26,6 +26,13 @@ import static org.agrona.SystemUtil.loadPropertiesFiles;
 /**
  * Clustered archive which is an aggregate of a {@link ConsensusModule} and an {@link Archive}.
  */
+/**
+ * Archive and consensus module running together, attaching to an existing media driver.
+ * <p>
+ * 与 {@link ClusteredMediaDriver} 的差别: 它<b>不自己起 driver</b>, 而是接到已有的 driver 上.
+ * 适合一台机器跑多个集群节点或与其他 Aeron 应用共用一个 driver 的场景 —— 共用 driver 能省下
+ * 一整套收发线程与 socket, 代价是各方共享其调度与故障域.
+ */
 public class ClusteredArchive implements AutoCloseable
 {
     private final Archive archive;

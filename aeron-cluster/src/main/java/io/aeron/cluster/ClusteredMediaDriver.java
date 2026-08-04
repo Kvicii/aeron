@@ -29,6 +29,15 @@ import static org.agrona.SystemUtil.loadPropertiesFiles;
  * Clustered media driver which is an aggregate of a {@link MediaDriver}, {@link Archive},
  * and a {@link ConsensusModule}.
  */
+/**
+ * Media driver, archive, and consensus module running in a single process.
+ * <p>
+ * 集群节点的<b>一体化启动器</b>: 一个进程里同时跑 MediaDriver + Archive + ConsensusModule.
+ * 三者之间走 IPC 共享内存而非网络, 部署也只需一个进程 —— 这是集群节点最常见的形态.
+ * <p>
+ * 注意<b>不含服务容器</b>({@code ClusteredServiceContainer}): 业务服务通常单独起进程,
+ * 于是业务代码崩溃不会连带共识模块, 共识与业务的 GC 也互不干扰. 需要极简部署时才把服务也塞进来.
+ */
 public class ClusteredMediaDriver implements AutoCloseable
 {
     private final MediaDriver driver;

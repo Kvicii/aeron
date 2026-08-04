@@ -22,6 +22,15 @@ import org.agrona.checksum.Crc32c;
 /**
  * Factory and common methods for working with {@link Checksum} instances.
  */
+/**
+ * Factory for checksum implementations used to validate recorded data.
+ * <p>
+ * 录制时可选地对每帧算校验和存起来, 回放或 verify 时重算比对, 用于发现<b>磁盘静默损坏</b>
+ * (bit rot、坏道、错误的手工改动) —— 这类损坏不会报错, 只会让回放出来的数据悄悄不对.
+ * <p>
+ * 默认关闭, 因为算校验和要多一遍数据遍历, 对吞吐有代价; 长期归档或对数据完整性要求高的场景才开.
+ * 优先用 JDK 内建的 CRC32C(有硬件指令加速).
+ */
 public final class Checksums
 {
     private static final Checksum CRC_32 = Crc32.INSTANCE::compute;

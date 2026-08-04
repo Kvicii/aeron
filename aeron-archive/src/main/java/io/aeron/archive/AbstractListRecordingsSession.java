@@ -17,6 +17,14 @@ package io.aeron.archive;
 
 import org.agrona.concurrent.UnsafeBuffer;
 
+/**
+ * Base for sessions that stream recording descriptors back to a client.
+ * <p>
+ * 列目录<b>做成会话分期执行</b>的原因: catalog 里可能有成千上万条录制, 一次全发会长时间占住
+ * conductor 线程, 还会撑爆控制流的背压. 做成 Session 后每轮只发几条, 与录制/回放公平共享 duty cycle.
+ * <p>
+ * 一个控制会话同时只允许一个列举在跑({@code hasActiveListing}), 否则响应会交错、客户端无法归拢.
+ */
 abstract class AbstractListRecordingsSession implements Session
 {
     static final int MAX_SCANS_PER_WORK_CYCLE = 64;

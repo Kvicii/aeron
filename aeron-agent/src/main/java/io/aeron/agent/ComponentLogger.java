@@ -23,6 +23,13 @@ import java.util.Map;
 /**
  * Interface that describes a logger for a given Aeron component.
  */
+/**
+ * SPI for a component that can have events instrumented and decoded.
+ * <p>
+ * 事件日志框架的<b>扩展点</b>: 每个组件(driver/archive/cluster)实现一份, 回答两个问题 ——
+ * "把哪些 advice 织到哪些方法上"(装配期)与"这些事件怎么解码成文本"(读取期).
+ * 经 {@code ServiceLoader} 发现, 因此第三方组件也能接入同一套插桩与日志管道.
+ */
 public interface ComponentLogger
 {
     /**

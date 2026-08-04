@@ -37,6 +37,13 @@ import static org.agrona.concurrent.status.CountersReader.RECORD_UNUSED;
  * When the value is {@link ChannelEndpointStatus#ACTIVE} then the key value and label will be updated with the
  * socket address and port which is bound.
  */
+/**
+ * Counter for publishing the bound local socket address of a channel endpoint.
+ * <p>
+ * 把端点<b>实际绑定到的地址</b>发布成计数器. 关键用途是端口写 {@code 0} 的场景:
+ * 地址由 OS 或 {@code WildcardPortManager} 运行时才确定, 应用无法预先知道 ——
+ * 通过这个计数器回读实际端口, 再把它告诉对端(集群 catchupEndpoint、ReplayMerge 的 replay 通道都这么做).
+ */
 public final class LocalSocketAddressStatus
 {
     private static final int CHANNEL_STATUS_ID_OFFSET = 0;

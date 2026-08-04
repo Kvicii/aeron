@@ -28,6 +28,14 @@ import io.aeron.archive.codecs.RecordingDescriptorHeaderEncoder;
 /**
  * Read only view of a {@link Catalog} which can be used for listing entries.
  */
+/**
+ * Read-only view over an archive catalog for offline inspection.
+ * <p>
+ * <b>离线只读地打开 Catalog</b>: archive 进程不必在跑, 直接 mmap 目录里的 catalog 文件来遍历录制元数据.
+ * ArchiveTool 的 describe/verify 等命令靠它工作 —— 这也是 archive 崩溃后仍能查清"录了哪些、到哪了"的原因.
+ * <p>
+ * 只读打开不会修改文件, 因此与正在运行的 archive 并发使用也不会破坏数据(读到的可能是瞬时值).
+ */
 public final class CatalogView
 {
     private CatalogView()

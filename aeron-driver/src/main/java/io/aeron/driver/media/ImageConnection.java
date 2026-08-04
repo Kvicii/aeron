@@ -60,6 +60,12 @@ abstract class ImageConnectionFields extends ImageConnectionLhsPadding
 
 /**
  * State tracking for a connection endpoint to an image from transport.
+ * <p>
+ * 记录"这个 Image 的某条来路最近怎么样": 最后收包时间、控制地址、是否已收到 EOS 及其位置.
+ * <p>
+ * 多来路(MDC)时每条一份, {@code PublicationImage} 据此判断整体状态 ——
+ * <b>所有</b>来路都报了 EOS 才算流真的结束; 某条来路久无数据则单独判它超时, 而不牵连其他来路.
+ * 热字段有 padding 隔离, 因为它在收包路径上被频繁更新.
  */
 public final class ImageConnection extends ImageConnectionFields
 {

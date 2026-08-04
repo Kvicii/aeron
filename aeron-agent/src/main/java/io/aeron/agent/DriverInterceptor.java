@@ -23,6 +23,15 @@ import java.net.InetSocketAddress;
 import static io.aeron.agent.DriverEventCode.*;
 import static io.aeron.agent.DriverEventLogger.LOGGER;
 
+/**
+ * ByteBuddy advice woven into media driver methods to emit events.
+ * <p>
+ * driver 的插桩点集合(与 {@code ClusterInterceptor} 同构): 每个内部类对应一处被拦截的行为 ——
+ * 帧收发、命令处理、Image 与 Publication 的建立与移除.
+ * <p>
+ * advice 必须<b>极简且不抛异常</b>: 它运行在 driver 的收发热路径上, 任何额外开销都会直接变成延迟,
+ * 任何异常都会破坏被插桩的方法. 因此只做编码写环形缓冲, 解码留给读取侧.
+ */
 class DriverInterceptor
 {
     static class UntetheredSubscriptionStateChange

@@ -27,6 +27,13 @@ import static org.agrona.concurrent.status.CountersReader.MAX_LABEL_LENGTH;
 /**
  * Status of the Aeron media channel for a {@link io.aeron.Publication} or {@link io.aeron.Subscription}.
  */
+/**
+ * Status of a channel endpoint represented as a counter value.
+ * <p>
+ * 端点(socket)的状态: INITIALIZING / ACTIVE / CLOSING / ERRORED. 以计数器形式发布,
+ * 于是<b>绑定失败这类错误能被外部看到</b> —— 比如端口被占用时端点进 ERRORED,
+ * 排障时看这个计数器就能确认"是 socket 没起来"而不是数据没发出去.
+ */
 public final class ChannelEndpointStatus
 {
     private ChannelEndpointStatus()
